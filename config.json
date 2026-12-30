@@ -1,0 +1,16 @@
+{
+  "searches": ["لابتوب", "لابتوب rtx", "لابتوب قيمنق", "laptop rtx"],
+  "cities": ["مكة", "جدة", "الطائف", "الرياض"],
+  "maxPrice": null,
+  "includeWithoutPrice": true,
+  "excludeWords": [],
+  "specs": {
+    "enabled": true,
+    "cpus": ["i5", "i7"],
+    "gpuMin": 2050,
+    "gpuMax": 5070,
+    "ramMin": 8,
+    "ramMax": 32,
+    "includeUnknownRam": true
+  }
+}
