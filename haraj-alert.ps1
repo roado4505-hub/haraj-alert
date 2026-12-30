@@ -51,7 +51,8 @@ if ($ShowChatId) {
         # Typed hidden, used once, and not saved anywhere.
         $typed = Read-Host 'Paste the bot token and press Enter (it stays hidden)' -AsSecureString
         $token = (New-Object Net.NetworkCredential '', $typed).Password.Trim()
-        if ($token -notmatch '^\d+:[\w-]{20,}$') { throw 'That does not look like a bot token. Copy it again from BotFather.' }
+        $token = [regex]::Match($token, '\d{6,}:[\w-]{30,}').Value   # also finds it inside BotFather's message
+        if (-not $token) { Write-Host 'This is not the bot token. It looks like 123456789:ABC... - copy it from BotFather and run this again.'; return }
     }
     $chats = @((Invoke-Telegram 'getUpdates' @{}).result | Where-Object { $_.message } |
         ForEach-Object { $_.message.chat } | Sort-Object id -Unique)
@@ -60,6 +61,17 @@ if ($ShowChatId) {
     return
 }
 
+# On GitHub, before the chat id is known: send each person who wrote to the bot their own number.
+# It goes through Telegram and is never printed, because the run log is public.
+if ($env:GITHUB_ACTIONS -and $token -and -not $chatId) {
+    if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { Write-Output 'Waiting for the TELEGRAM_CHAT_ID secret.'; return }
+    $people = @((Invoke-Telegram 'getUpdates' @{}).result | Where-Object { $_.message -and $_.message.chat.type -eq 'private' } |
+        ForEach-Object { $_.message.chat.id } | Sort-Object -Unique)
+    if (-not $people) { throw 'The bot has no messages yet. Send it any message in Telegram, then run this again.' }
+    foreach ($chatId in $people) { Send-Alert "رقم المحادثة بتاعك (TELEGRAM_CHAT_ID):`n$chatId" }
+    Write-Output 'The chat id was sent to you in Telegram.'
+    return
+}
 if (-not $DryRun -and (-not $token -or -not $chatId)) {
     throw 'TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required.'
 }
