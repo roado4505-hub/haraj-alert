@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
@@ -26,6 +26,7 @@ jobs:
         run: ./haraj-alert.ps1
       - name: Remember which ads were sent
         if: always()
+        shell: bash
         run: |
           [ -f seen.json ] || exit 0
           git add seen.json
