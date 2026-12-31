@@ -24,9 +24,11 @@ jobs:
       - name: Check job sites and send alerts
         shell: pwsh
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.SURVEY_BOT_TOKEN }}   # its own bot; the other one is for laptops
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: ./survey-jobs/survey-jobs.ps1
+        run: |
+          if (-not $env:TELEGRAM_BOT_TOKEN) { 'Waiting for the SURVEY_BOT_TOKEN secret.'; exit 0 }
+          ./survey-jobs/survey-jobs.ps1
       - name: Remember which jobs were sent
         if: always()
         shell: bash
