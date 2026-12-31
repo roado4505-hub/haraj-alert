@@ -2,9 +2,11 @@
 # Works in Windows PowerShell 5.1 and PowerShell 7. Keep this file as UTF-8 with BOM.
 #   -DryRun   print messages instead of sending them, and save nothing
 #   -Explain  also list every ad that was read and whether it was wanted
+#   -Test     send one sample message, clearly marked as a test, and stop
 param(
     [switch]$DryRun,
     [switch]$Explain,
+    [switch]$Test,
     [string]$StatePath = (Join-Path $PSScriptRoot 'seen.json')
 )
 
@@ -181,6 +183,17 @@ function Get-Age($Posted) {
     if ($m -lt 60) { return "من $m دقيقة" }
     if ($m -lt 1440) { return "من $([Math]::Floor($m / 60)) ساعة" }
     "من $([Math]::Floor($m / 1440)) يوم"
+}
+
+if ($Test) {
+    # No phone number here: WhatsApp then asks which chat to send to, so nobody is messaged by mistake.
+    $sample = [pscustomobject]@{ Source = 'تجربة'; Text = ''; Url = 'https://haraj.com.sa/search/' + [Uri]::EscapeDataString('مساح') + '/' }
+    $buttons = @(Get-ApplyButtons $sample)
+    $whatsapp = @{ text = 'واتساب بالرسالة الجاهزة'; url = 'https://wa.me/?text=' + [Uri]::EscapeDataString("$($config.applyMessage)".Trim()) }
+    $buttons = @($buttons[0], $whatsapp) + @($buttons | Select-Object -Skip 1)
+    Send-Alert "🧪 تجربة - دي مش وظيفة حقيقية`n`n📐 مطلوب مساح عام لمشروع طرق`n📍 مكة`n🕒 منشور من 5 دقيقة`n`nجرّب الأزرار:`n1) واتساب: اختار شات نفسك أو حد تعرفه، وشوف الرسالة.`n2) انسخ الرسالة: الزقها في أي مكان.`n3) افتح الإعلان: هنا بيفتح بحث حراج، وفي الفرصة الحقيقية بيفتح الإعلان نفسه." $buttons
+    Write-Output 'test message sent'
+    return
 }
 
 $ads = @()
