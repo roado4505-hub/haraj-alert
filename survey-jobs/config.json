@@ -1,0 +1,13 @@
+{
+  "harajSearches": ["مطلوب مساح", "وظيفة مساح", "نحتاج مساح", "مطلوب مهندس مساحة", "مطلوب رفع مساحي"],
+  "rssFeeds": [
+    "https://www.jobs-arab.com/sa/job-profession/surveyors/feed/",
+    "https://linkedksa.com/?s=%D9%85%D8%B3%D8%A7%D8%AD&feed=rss2"
+  ],
+  "sabbarPages": ["https://sabbar.com/ar/jobs/r-%D9%85%D9%87%D9%86%D8%AF%D8%B3-%D9%85%D8%B3%D8%A7%D8%AD%D8%A9"],
+  "cities": [],
+  "excludeWords": [],
+  "applyMessage": "السلام عليكم ورحمة الله، مهتم بفرصة المساحة المعلن عنها. هل ما زالت متاحة؟ أقدر أرسل لكم السيرة الذاتية الآن. شكرًا لكم.",
+  "maxAgeDays": 30,
+  "maxPerRun": 15
+}
