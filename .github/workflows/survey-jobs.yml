@@ -5,6 +5,11 @@ on:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
+    inputs:
+      test:
+        description: Send one sample message only
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,8 +31,10 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.SURVEY_BOT_TOKEN }}   # its own bot; the other one is for laptops
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SEND_TEST: ${{ inputs.test }}
         run: |
           if (-not $env:TELEGRAM_BOT_TOKEN) { 'Waiting for the SURVEY_BOT_TOKEN secret.'; exit 0 }
+          if ($env:SEND_TEST -eq 'true') { ./survey-jobs/survey-jobs.ps1 -Test; exit 0 }
           ./survey-jobs/survey-jobs.ps1
       - name: Remember which jobs were sent
         if: always()
