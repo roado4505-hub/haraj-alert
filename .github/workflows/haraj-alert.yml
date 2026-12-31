@@ -1,5 +1,7 @@
 name: haraj-alert
 
+# GitHub starts scheduled runs late (often 30-70 minutes apart), so each run
+# stays up for about 50 minutes and checks every 5. Only one runs at a time.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -15,24 +17,31 @@ concurrency:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
-      - name: Check Haraj and send alerts
-        shell: pwsh
+        with:
+          ref: main
+      - name: Check Haraj every 5 minutes and send alerts
+        shell: bash
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: ./haraj-alert.ps1
-      - name: Remember which ads were sent
-        if: always()
-        shell: bash
         run: |
-          [ -f seen.json ] || exit 0
-          git add seen.json
-          git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update seen ads"
-          git pull --rebase
-          git push
+          worked=0
+          for i in 1 2 3 4 5 6 7 8 9 10 11; do
+            echo "check $i at $(date -u +%H:%M) UTC"
+            if pwsh -NoProfile -File ./haraj-alert.ps1; then worked=1; fi
+            # Remember which ads were sent, so none is sent twice.
+            if [ -f seen.json ]; then
+              git add seen.json
+              if ! git diff --cached --quiet; then
+                git commit -q -m "Update seen ads"
+              fi
+              git pull -q --rebase && git push -q || echo "could not save now, will retry"
+            fi
+            if [ "$i" -lt 11 ]; then sleep 300; fi
+          done
+          [ "$worked" = 1 ]   # red only when every check failed
