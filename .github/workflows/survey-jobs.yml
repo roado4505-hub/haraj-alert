@@ -1,0 +1,44 @@
+name: survey-jobs
+
+# New land-surveying jobs -> Telegram. Job sites change slowly, so twice an hour is enough.
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: survey-jobs
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Check job sites and send alerts
+        shell: pwsh
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: ./survey-jobs/survey-jobs.ps1
+      - name: Remember which jobs were sent
+        if: always()
+        shell: bash
+        run: |
+          [ -f survey-jobs/seen.json ] || exit 0
+          git add survey-jobs/seen.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Update seen jobs"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase && git push -q && exit 0
+            sleep 3
+          done
+          exit 1
