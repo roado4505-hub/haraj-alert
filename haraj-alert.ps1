@@ -179,7 +179,7 @@ if (-not $firstRun) {
         } catch { Write-Warning 'The saved messages could not be opened (was the bot token changed?). Starting a new list.' }
     }
     if ($saved.people) {
-        try { foreach ($entry in (Unprotect-Text $saved.people | ConvertFrom-Json).PSObject.Properties) { $people[$entry.Name] = @{ name = $entry.Value.name; status = $entry.Value.status } } }
+        try { foreach ($entry in (Unprotect-Text $saved.people | ConvertFrom-Json).PSObject.Properties) { $people[$entry.Name] = @{ name = $entry.Value.name; status = $entry.Value.status; asks = [int]$entry.Value.asks } } }
         catch { Write-Warning 'The saved list of people could not be opened.' }
     }
     # The list was made by older rules: read those ads once more, except the ones already sent with a number.
@@ -209,7 +209,8 @@ function Get-AskButtons($Number, $Item) {
 }
 
 # ---------- people who watch ----------
-# $people: Telegram id -> @{ name; status }, status = asked / watching / refused. Only you can change "asked" to "watching".
+# $people: Telegram id -> @{ name; status }, status = asked / invited (you shared their contact) / watching / refused.
+# Nobody starts watching without your button or your invitation.
 # They get the ad without your offer, your maximum, the notes or the message, and their presses and texts approve nothing.
 function Get-ViewerCard($r, $Age) {
     $none = 'غير مذكور'
@@ -235,7 +236,7 @@ function Send-ToViewers($Text, $Buttons) {
         }
     }
 }
-# A message from someone who is not you. The only things it can do are ask to watch, and stop watching.
+# A message from someone who is not you. Whatever it says, it can only ask to watch, or stop watching.
 function Read-Stranger($m) {
     $id = "$($m.from.id)"
     if ($m.chat.type -ne 'private' -or $m.from.is_bot -or $id -notmatch '^\d+$' -or "$($m.chat.id)" -ne $id) { return }
@@ -245,12 +246,15 @@ function Read-Stranger($m) {
         Send-Alert "👤 $name وقف متابعة الإعلانات."
         return
     }
-    if ($m.text -notmatch '^/start\b' -or $people[$id] -or $people.Count -ge 30) { return }   # each person can ask once
+    $person = $people[$id]
+    if ($person.status -eq 'invited') { Set-Viewer 'add' $id; return }
+    if ($person.status -eq 'watching') { if ($m.text -match '^/start\b') { Send-Alert '✅ إنت متضاف بالفعل. الإعلانات الجديدة هتوصلك هنا.' $null $id }; return }
+    if ($person.status -eq 'refused' -or $person.asks -ge 3 -or (-not $person -and $people.Count -ge 30)) { return }   # up to 3 requests each
     $name = ("$($m.from.first_name) $($m.from.last_name)" -replace '[\s\p{C}]+', ' ').Trim(); if ($name.Length -gt 40) { $name = $name.Substring(0, 40) }
     if (-not $name) { $name = 'بدون اسم' }
     if ($m.from.username) { $name += " (@$($m.from.username))" }
     Send-Alert "👤 شخص طالب يشوف الإعلانات:`n$name`n`nلو وافقت هيوصله الإعلانات المطابقة من غير أسعارك. لو مش عارفه ارفض." (, @(@{ text = '✅ ضيفه'; callback_data = "add:$id" }, @{ text = '🚫 ارفض'; callback_data = "refuse:$id" }))
-    $people[$id] = @{ name = $name; status = 'asked' }
+    $people[$id] = @{ name = $name; status = 'asked'; asks = 1 + [int]$person.asks }
     try { Send-Alert 'طلبك وصل لصاحب البوت. أول ما يوافق هتوصلك الإعلانات هنا.' $null $id } catch {}
 }
 # Your decision about a person.
@@ -266,6 +270,15 @@ function Set-Viewer($Verb, $Id) {
     } elseif ($Verb -eq 'refuse') { $person.status = 'refused'; Send-Alert "🚫 اترفض: $($person.name)" @(@{ text = '↩️ رجعت في رأيي، ضيفه'; callback_data = "add:$Id" }) }
     else { $people.Remove($Id); Send-Alert "🗑 اتشال: $($person.name). مش هيوصله إعلانات." }
 }
+# You shared someone's contact card with the bot.
+function Add-Contact($Contact) {
+    $id = "$($Contact.user_id)"; $name = ("$($Contact.first_name) $($Contact.last_name)" -replace '[\s\p{C}]+', ' ').Trim()
+    if ($id -notmatch '^\d+$') { Send-Alert 'الرقم ده مش ظاهرلي كحساب تليجرام. خليه يفتح البوت ويبعت أي رسالة، وهيوصلك طلبه هنا.'; return }
+    if ($id -eq "$chatId") { return }
+    if ($people[$id]) { Set-Viewer 'add' $id; return }
+    $people[$id] = @{ name = $name; status = 'invited'; asks = 0 }
+    Send-Alert "👤 سجلت $name. فاضل يفتح البوت ويدوس Start أو يبعت أي رسالة، وهيتضاف على طول." @(@{ text = '🗑 شيله'; callback_data = "remove:$id" })
+}
 function Show-Viewers {
     $ids = @($people.Keys | Where-Object { $people[$_].status -eq 'watching' })
     if (-not $ids.Count) { Send-Alert 'مفيش حد بيشوف الإعلانات غيرك. عشان تضيف حد، ابعتله رابط البوت وخليه يدوس Start.'; return }
@@ -277,8 +290,9 @@ function Read-Replies($WaitSeconds) {
     foreach ($u in $updates) {
         $script:offset = [long]$u.update_id + 1
         $press = $u.callback_query
-        $reply = $null
+        $reply = $null; $kind = 'you'
         if ($press) {
+            $kind = 'a button'
             # Stops the button's spinner. It fails when the press is old; the press still counts.
             try { Invoke-Telegram 'answerCallbackQuery' @{ callback_query_id = "$($press.id)" } | Out-Null } catch {}
             if ("$($press.from.id)" -eq "$chatId" -and $press.data -match '^(ok|no|edit):(\d+):(\w+)$') {
@@ -291,12 +305,17 @@ function Read-Replies($WaitSeconds) {
         } else {
             $m = $u.message
             $forwarded = [bool]($m.forward_origin -or $m.forward_date -or $m.via_bot)
-            if ("$($m.from.id)" -ne "$chatId") { if ($m.text) { Read-Stranger $m } }
+            if ("$($m.from.id)" -ne "$chatId") { Read-Stranger $m; $kind = 'someone else' }
+            elseif ($m.contact -and -not $forwarded) { Add-Contact $m.contact; $kind = 'you, a contact' }
             elseif ($m.text -and "$($m.chat.id)" -eq "$chatId") {
                 if ($m.text.Trim() -match '^(?:/people|المشاهدين|المتابعين)$') { Show-Viewers }
-                else { $reply = Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded }
+                else {
+                    $reply = Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded
+                    if (-not $reply -and -not $forwarded) { Send-Alert "مفهمتش الرسالة دي. تقدر تكتب:`n• موافق 3`n• ارفض 3`n• عدّل 3 إلى 1700`n• المشاهدين`n`nعشان تضيف شخص: ابعتلي جهة اتصاله من تليجرام (📎 ثم جهة اتصال)، أو خليه يفتح البوت ويبعت أي رسالة." }
+                }
             }
         }
+        Write-Host "message received from: $kind"   # the log is public: no names, numbers or text
         if ($reply) {
             $n = $reply.Number; $item = $book[$n]
             switch -Regex ($reply.Action) {
