@@ -1,6 +1,7 @@
 ﻿# Haraj search -> Telegram alerts. Works in Windows PowerShell 5.1 and PowerShell 7.
 # The rules are in laptop-rules.ps1. Your prices come from the LAPTOP_RULES secret (or laptop-rules.json on this computer).
-# It only reads Haraj. A seller's message is handed to you after you reply "موافق <number>"; you send it yourself.
+# It only reads Haraj. A seller's message is handed to you after you press "موافق" under the ad (or type
+# "موافق <number>"); you send it yourself.
 #   -DryRun      print messages instead of sending them, and save nothing
 #   -Listen N    wait N seconds for your replies instead of checking Haraj
 #   -ShowChatId  print your Telegram chat id (send your bot a message first)
@@ -47,7 +48,7 @@ function Invoke-Telegram($Method, $Body) {
 function Send-Alert($Text, $Buttons) {
     if ($DryRun) { Write-Host "----- message -----`n$Text"; return }
     $message = @{ chat_id = "$chatId"; text = $Text }
-    if ($Buttons) { $message.reply_markup = @{ inline_keyboard = @($Buttons | ForEach-Object { ,@($_) }) } }   # one button a row
+    if ($Buttons) { $message.reply_markup = @{ inline_keyboard = @($Buttons | ForEach-Object { ,@($_) }) } }   # each item is a button, or a row of them
     Invoke-Telegram 'sendMessage' $message | Out-Null
     Start-Sleep -Milliseconds 1100   # Telegram allows about 1 message a second per chat
 }
@@ -159,6 +160,7 @@ function Unprotect-Text($Saved) {
     [Text.Encoding]::UTF8.GetString($aes.CreateDecryptor().TransformFinalBlock($all, 16, $all.Length - 16))
 }
 
+$rulesVersion = 2   # raise it after changing the rules, to check the last day's ads again
 $firstRun = -not (Test-Path $StatePath)
 $seen = New-Object 'System.Collections.Generic.List[string]'
 $book = @{}; $next = 1; $offset = 0L
@@ -175,25 +177,50 @@ if (-not $firstRun) {
             }
         } catch { Write-Warning 'The saved messages could not be opened (was the bot token changed?). Starting a new list.' }
     }
+    # The list was made by older rules: read those ads once more, except the ones already sent with a number.
+    if ($saved.rules -ne $rulesVersion) { $seen.Clear(); foreach ($item in $book.Values) { $seen.Add("$($item.id)") } }
 }
 function Save-State([switch]$Urgent) {
     if ($DryRun) { return }
     foreach ($old in @($book.Keys | Sort-Object { [int]$_ } -Descending | Select-Object -Skip 300)) { $book.Remove($old) }
-    $state = [ordered]@{ seen = @($seen | Select-Object -Last 3000); next = $next; offset = $offset }
+    $state = [ordered]@{ seen = @($seen | Select-Object -Last 3000); next = $next; offset = $offset; rules = $rulesVersion }
     if ($book.Count) { $state.book = Protect-Text ($book | ConvertTo-Json -Compress -Depth 4) }
     [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
     if ($Urgent) { [IO.File]::WriteAllText((Join-Path (Split-Path $StatePath) 'save-now'), '') }   # the workflow then saves to GitHub at once
 }
 
 # ---------- your replies ----------
+# A button carries a mark of the exact text above it, so an old button cannot approve a text that changed since.
+function Get-Mark($Text) {
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))
+    -join ($hash[0..5] | ForEach-Object { $_.ToString('x2') })
+}
+function Get-AskButtons($Number, $Item) {
+    $mark = Get-Mark $Item.message
+    , @(@{ text = "✅ موافق $Number"; callback_data = "ok:$($Number):$mark" }, @{ text = "🚫 ارفض $Number"; callback_data = "no:$($Number):$mark" })
+    @{ text = '✏️ عدّل السعر'; callback_data = "edit:$($Number):$mark" }
+    @{ text = 'افتح الإعلان'; url = "https://haraj.com.sa/$($Item.id)/" }
+}
 function Read-Replies($WaitSeconds) {
-    $updates = @((Invoke-Telegram 'getUpdates' @{ offset = $offset; timeout = $WaitSeconds; allowed_updates = @('message') }).result | Where-Object { $_ })
+    $updates = @((Invoke-Telegram 'getUpdates' @{ offset = $offset; timeout = $WaitSeconds; allowed_updates = @('message', 'callback_query') }).result | Where-Object { $_ })
     foreach ($u in $updates) {
-        $m = $u.message
-        $forwarded = [bool]($m.forward_origin -or $m.forward_date -or $m.via_bot)
-        $private = "$($m.chat.id)" -eq "$chatId"
-        $reply = $(if ($m.text -and $private) { Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded })
         $script:offset = [long]$u.update_id + 1
+        $press = $u.callback_query
+        $reply = $null
+        if ($press) {
+            # Stops the button's spinner. It fails when the press is old; the press still counts.
+            try { Invoke-Telegram 'answerCallbackQuery' @{ callback_query_id = "$($press.id)" } | Out-Null } catch {}
+            if ("$($press.from.id)" -eq "$chatId" -and $press.data -match '^(ok|no|edit):(\d+):(\w+)$') {
+                $verb = $Matches[1]; $n = $Matches[2]; $mark = $Matches[3]
+                if ($book[$n] -and (Get-Mark $book[$n].message) -ne $mark) { Send-Alert "رسالة $n اتعدلت بعد الزرار ده. استخدم الزرار اللي تحت آخر نسخة منها." }
+                elseif ($verb -eq 'edit') { Send-Alert "اكتب السعر الجديد بالشكل ده:`n`nعدّل $n إلى 1700" }
+                else { $reply = Read-Approval $book "$(if ($verb -eq 'ok') { 'موافق' } else { 'ارفض' }) $n" $press.from.id $chatId }
+            }
+        } else {
+            $m = $u.message
+            $forwarded = [bool]($m.forward_origin -or $m.forward_date -or $m.via_bot)
+            if ($m.text -and "$($m.chat.id)" -eq "$chatId") { $reply = Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded }
+        }
         if ($reply) {
             $n = $reply.Number; $item = $book[$n]
             switch -Regex ($reply.Action) {
@@ -207,7 +234,7 @@ function Read-Replies($WaitSeconds) {
                         Send-Alert $text $buttons
                     } catch { $item.status = 'pending'; $item.approved = $null; Save-State; throw }   # not delivered: you can approve again
                 }
-                '^changed$' { Save-State; Send-Alert "✏️ رسالة $n بعد التعديل، في انتظار موافقتك:`n`n$($item.message)`n`nرد بـ: موافق $n" }
+                '^changed$' { Save-State; Send-Alert "✏️ رسالة $n بعد التعديل، في انتظار موافقتك:`n`n$($item.message)" (Get-AskButtons $n $item) }
                 '^rejected$' { Save-State; Send-Alert "🚫 رسالة $n اتلغت." }
                 '^missing$' { Send-Alert "مفيش إعلان برقم $n." }
                 '^already-released$' { Send-Alert "رسالة $n طلعتلك قبل كده. لو عاوز سعر تاني رد بـ: عدّل $n إلى (السعر)" }
@@ -254,8 +281,9 @@ foreach ($ad in $new) {
 try {
     if ($firstRun) { Send-Alert "✅ فلتر اللابتوبات اشتغل. هبعتلك الإعلانات الجديدة بس.`n📍 $(@($config.cities) -join '، ')" }
     foreach ($r in @($wanted | Where-Object { $_.Verdict -eq 'هاته' }) + @($wanted | Where-Object { $_.Verdict -ne 'هاته' })) {
-        Send-Alert (Format-Result $r $next $(if ($r.Posted) { Get-Age $r.Posted }))
-        $book["$next"] = @{ id = $r.Id; name = $r.Name; message = $r.Message; status = 'pending'; approved = $null }
+        $item = @{ id = $r.Id; name = $r.Name; message = $r.Message; status = 'pending'; approved = $null }
+        Send-Alert (Format-Result $r $next $(if ($r.Posted) { Get-Age $r.Posted })) (Get-AskButtons $next $item)
+        $book["$next"] = $item
         $next++; $sent++
         $seen.Add($r.Id)   # only after a successful send, so a failure is retried
     }

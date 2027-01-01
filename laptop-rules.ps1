@@ -148,10 +148,13 @@ function Get-LaptopSpecs($Ad) {
 
     # --- RAM and storage (shown only) ---
     $r = $t -replace '(?:lp|g)?ddr\s?\d?x?', ' '
-    $m = [regex]::Match($r, '(?:رامات|رام|(?<![a-z])ram|ذاكره عشوائيه|memory)[^0-9\n]{0,12}(\d{1,3})(?![0-9])|(?<![0-9])(\d{1,3})\s*(?:gb|g|جيجا\S*|جيقا|قيقا|جيغا)?\s*(?:رامات|رام|ram(?![a-z]))')
-    if ($m.Success) { $v = [int]("$($m.Groups[1].Value)$($m.Groups[2].Value)"); if (4, 6, 8, 12, 16, 18, 20, 24, 32, 36, 40, 48, 64, 96, 128 -contains $v) { $s.Ram = "$v`GB" } }
-    $m = [regex]::Match($r, '(?<![0-9])(128|256|500|512|1000|1024)\s*(?:gb|g|جيجا\S*|جيقا|قيقا|جيغا|ssd|nvme|هارد)|(?<![0-9])([1-4])\s*(?:tb|تيرا|تيرابايت)')
-    if ($m.Success) { $s.Disk = $(if ($m.Groups[1].Value) { $m.Groups[1].Value + 'GB' } else { $m.Groups[2].Value + 'TB' }) }
+    $sizes = 4, 6, 8, 12, 16, 18, 20, 24, 32, 36, 40, 48, 64, 96, 128
+    foreach ($p in '(?:(?<![\u0621-\u064A])(?:وال|ال|و|ب)?(?:رامات|رام)(?![\u0621-\u064A])|(?<![a-z])ram|ذاكره عشوائيه|memory)[^0-9\n]{0,25}(\d{1,3})(?![0-9])', '(?<![0-9])(\d{1,3})\s*(?:gb|g|جيجا\S*|جيقا|قيقا|جيغا)?\s*(?:(?<![\u0621-\u064A])(?:وال|ال|و|ب)?(?:رامات|رام)(?![\u0621-\u064A])|(?:of )?ram(?![a-z]))') {
+        foreach ($m in [regex]::Matches($r, $p)) { if (-not $s.Ram -and $sizes -contains [int]$m.Groups[1].Value) { $s.Ram = $m.Groups[1].Value + 'GB' } }
+    }
+    $m = [regex]::Match($r, '(?<![0-9])(128|256|500|512|1000|1024)\s*(?:gb|g|جيجا\S*|جيقا|قيقا|جيغا|ssd|nvme|هارد)|(?:ssd|nvme|هارد\S*|تخزين\S*|مساح\S*|storage)[^0-9\n]{0,15}(128|256|500|512|1000|1024)(?![0-9])|(?<![0-9])([1-4])\s*(?:tb|tera|تيرا|تيرابايت|t(?![a-z]))')
+    if ($m.Success) { $s.Disk = $(if ($m.Groups[3].Value) { $m.Groups[3].Value + 'TB' } else { $m.Groups[1].Value + $m.Groups[2].Value + 'GB' }) }
+    elseif ($r -match '(?:واحد|1)?\s*(?:تيرا|(?<![a-z])tera)(?![a-z])') { $s.Disk = '1TB' }
     [pscustomobject]$s
 }
 
@@ -260,7 +263,7 @@ function Format-Result($r, $Number, $Age) {
         "ملاحظة: $($r.Note)"
         "الرابط: $($r.Url)"
         "الرسالة: $($r.Message)"
-        "الموافقة: في انتظار موافقتك (رد بـ: موافق $Number)"
+        "الموافقة: في انتظار موافقتك (اضغط الزرار، أو اكتب: موافق $Number)"
     ) -join "`n"
 }
 
