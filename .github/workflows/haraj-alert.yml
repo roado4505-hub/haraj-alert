@@ -1,7 +1,7 @@
 name: haraj-alert
 
 # GitHub starts scheduled runs late (sometimes by over an hour). So each run stays up for
-# 5 hours and checks every 5 minutes; by the time it ends, a later scheduled run is already
+# 5 hours and checks every minute; by the time it ends, a later scheduled run is already
 # waiting in the queue and takes over. Only one runs at a time (GitHub's limit is 6 hours).
 on:
   schedule:
@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: main
-      - name: Check Haraj every 5 minutes and send alerts
+      - name: Check Haraj every minute and send alerts
         shell: bash
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -41,13 +41,24 @@ jobs:
           }
           worked=0
           i=0
+          pause=60
           while [ $SECONDS -lt 18000 ]; do
             i=$((i+1))
-            echo "check $i at $(date -u +%H:%M) UTC"
-            if pwsh -NoProfile -File ./haraj-alert.ps1; then worked=1; fi
-            save
+            started=$SECONDS
+            echo "check $i at $(date -u +%H:%M:%S) UTC"
+            if CHECK_NUMBER=$i pwsh -NoProfile -File ./haraj-alert.ps1; then
+              worked=1
+              pause=60
+            elif [ $pause -lt 480 ]; then
+              pause=$((pause*2))   # Haraj refused: slow down, up to 8 minutes
+            fi
+            if [ -f save-now ]; then rm -f save-now; save; fi
             # Until the next check, answer "موافق 3" and the like within seconds.
-            pwsh -NoProfile -File ./haraj-alert.ps1 -Listen 280 || sleep 280
-            save
+            left=$((pause-(SECONDS-started)))
+            if [ $left -lt 5 ]; then left=5; fi
+            pwsh -NoProfile -File ./haraj-alert.ps1 -Listen $left || sleep $left
+            # Sent alerts and replies are saved at once, the rest every 10 checks.
+            if [ -f save-now ] || [ $((i%10)) = 0 ]; then rm -f save-now; save; fi
           done
+          save
           [ "$worked" = 1 ]   # red only when every check failed
