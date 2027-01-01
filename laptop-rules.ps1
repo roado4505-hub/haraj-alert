@@ -145,7 +145,7 @@ function Get-LaptopSpecs($Ad) {
     # --- what it is ---
     $cpus = @(Find-Cpus $t)
     $s.Mac = $t -match $script:MacWords -and -not ($title -match $script:LaptopWords -and $title -notmatch $script:MacWords)
-    $part = '^\W*(?:للبيع\s+)?(?:شاحن|شواحن|شاش[هة]|شاشات|بطاري|كيبورد|لوحه مفاتيح|حقيب|شنط|هارد|رامات?|قطع|حامل|ستاند|قاعده|مبرد|ماوس|مذربورد|ماذربورد|motherboard|charger|battery|monitor|كرت شاش|كارت شاش)'
+    $part = '^\W*(?:للبيع\s+)?(?:شاحن|شواحن|شاش[هة]|شاشات|بطاري|كيبورد|لوحه مفاتيح|حقيب|شنط|هارد|رام(?:ات)?(?![\u0621-\u064A])|كيبل|كابل|سلك|وصله|قطع|حامل|ستاند|قاعده|مبرد|ماوس|مذربورد|ماذربورد|motherboard|charger|battery|monitor|كرت شاش|كارت شاش)'
     if ($title -match '^\W*(?:مطلوب|ابحث|نبحث|ابغ[اي]|ابي|نشتري|اشتري|شراء|wanted)') { $s.Skip = 'مطلوب شراء' }
     elseif ($t -match '(?<![\u0621-\u064A])(?:تم البيع|تم بيع|مباع|انباع)(?![\u0621-\u064A])') { $s.Skip = 'تم البيع' }
     elseif ($title -match $part -or $title -match 'صيانه|اصلاح|تصليح|تاجير|للايجار|فرمته|تنزيل برامج') { $s.Skip = 'قطعة أو خدمة، مش لابتوب' }

@@ -160,7 +160,7 @@ function Unprotect-Text($Saved) {
     [Text.Encoding]::UTF8.GetString($aes.CreateDecryptor().TransformFinalBlock($all, 16, $all.Length - 16))
 }
 
-$rulesVersion = 3   # raise it after changing the rules, to check the last day's ads again
+$rulesVersion = 4   # raise it after changing the rules, to check the last day's ads again
 $firstRun = -not (Test-Path $StatePath)
 $seen = New-Object 'System.Collections.Generic.List[string]'
 $book = @{}; $next = 1; $offset = 0L
@@ -281,7 +281,7 @@ if (-not $ads.Count) { throw 'No ads could be read from Haraj.' }
 
 $new = @($ads | Where-Object { -not $seen.Contains($_.Id) })
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$sent = 0; $wanted = @(); $left = @(); $looked = 0; $helped = 0
+$sent = 0; $wanted = @(); $left = @(); $looked = 0; $helped = 0; $texts = 0
 foreach ($ad in $new) {
     $inCity = -not $cities.Count -or $cities -contains (Get-PlainText $ad.City)
     $old = $ad.Posted -and $now - $ad.Posted -gt 86400 * $config.maxAgeDays   # an old ad that was only renewed is not a new laptop
@@ -292,6 +292,7 @@ foreach ($ad in $new) {
         $looked++
         try {
             $ad | Add-Member Photos @(Get-AdPhotos $ad.Id) -Force
+            $texts += @($ad.Photos).Count
             if (@((Get-LaptopSpecs $ad).FromPhoto).Count) { $helped++ }
         } catch { Write-Warning "photos not read: $($_.Exception.Message)" }
     }
@@ -317,4 +318,4 @@ try {
 } finally {
     if ($new.Count) { Save-State -Urgent:($sent -gt 0 -or $firstRun) }   # only when something changed, so GitHub gets no empty commits
 }
-Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), photos read: $looked, useful: $helped, first run: $firstRun"
+Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), photos of ads read: $looked, texts found: $texts, useful: $helped, first run: $firstRun"
