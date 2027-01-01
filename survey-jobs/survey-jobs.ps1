@@ -209,11 +209,15 @@ foreach ($s in $sources) {
     } catch { $failed++; Write-Warning "$($s[0]) $($s[1]): $($_.Exception.Message)" }
 }
 $ads = @($ads | Sort-Object Id -Unique | Sort-Object Posted -Descending)
-if (-not $ads.Count) { throw 'No source could be read.' }
-
 $firstRun = -not (Test-Path $StatePath)
 $seen = New-Object 'System.Collections.Generic.List[string]'
-if (-not $firstRun) { foreach ($id in (Read-JsonFile $StatePath).seen) { $seen.Add("$id") } }
+$lastMessage = 0L
+if (-not $firstRun) {
+    $state = Read-JsonFile $StatePath
+    foreach ($id in $state.seen) { $seen.Add("$id") }
+    $lastMessage = [long]$state.lastMessage
+}
+$savedMessage = $lastMessage
 
 $oldest = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 86400 * $config.maxAgeDays
 $new = @($ads | Where-Object { -not $seen.Contains($_.Id) })
@@ -221,6 +225,19 @@ $sent = 0
 try {
     if ($firstRun) {
         Send-Alert "✅ تنبيهات شغل المساحة اشتغلت.`nبدوّر في: حراج، جوبس عرب، LinkedKSA، سبّار.`nهبعتلك المتاح دلوقتي، وبعدها الجديد بس."
+    }
+    # Silence should never look like a stopped bot: after a day without a message, say what is going on.
+    function Send-Status {
+        $now = [DateTimeOffset]::UtcNow
+        $quiet = $now.ToUnixTimeSeconds() - $script:lastMessage
+        if ($quiet -lt 86400 -or ($script:lastMessage -and ($now.Hour -lt 5 -or $now.Hour -ge 19))) { return }   # 8am to 10pm in Saudi Arabia
+        if (-not $ads.Count) { Send-Alert '⚠️ البوت شغال، بس مش قادر يقرا مواقع الشغل دلوقتي. هيفضل يحاول لوحده.' }
+        else {
+            $text = "✅ البوت شغال وبيدوّر. مفيش وظايف مساحة جديدة $(if ($script:lastMessage) { 'من آخر رسالة' } else { 'دلوقتي' })، وأول ما تنزل وظيفة هتوصلك."
+            if ($failed) { $text += "`n⚠️ فيه $failed من $($sources.Count) عمليات بحث مش شغالة دلوقتي." }
+            Send-Alert $text
+        }
+        $script:lastMessage = $now.ToUnixTimeSeconds()
     }
     foreach ($ad in $new) {
         $wanted = (Test-Wanted $ad) -and (-not $ad.Posted -or $ad.Posted -ge $oldest)
@@ -239,13 +256,15 @@ try {
             $lines += "`n$($ad.Url)"
             Send-Alert ($lines -join "`n") (Get-ApplyButtons $ad)
             $sent++
+            $lastMessage = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         }
         $seen.Add($ad.Id)   # only after a successful send, so a failure is retried
     }
+    Send-Status
 } finally {
-    if (-not $DryRun -and $seen.Count -and $new.Count) {
+    if (-not $DryRun -and $seen.Count -and ($new.Count -or $lastMessage -ne $savedMessage)) {
         $keep = @($seen | Select-Object -Last 3000)
-        [IO.File]::WriteAllText($StatePath, (@{ seen = $keep } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+        [IO.File]::WriteAllText($StatePath, (@{ seen = $keep; lastMessage = $lastMessage } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
     }
 }
 Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, failed sources: $failed, first run: $firstRun"
