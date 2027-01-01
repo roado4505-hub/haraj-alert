@@ -198,7 +198,7 @@ function Get-Mark($Text) {
 function Get-AskButtons($Number, $Item) {
     $mark = Get-Mark $Item.message
     , @(@{ text = "✅ موافق $Number"; callback_data = "ok:$($Number):$mark" }, @{ text = "🚫 ارفض $Number"; callback_data = "no:$($Number):$mark" })
-    @{ text = '✏️ عدّل السعر'; callback_data = "edit:$($Number):$mark" }
+    @{ text = $(if ($Item.message -match 'آخذه بـ') { '✏️ عدّل السعر' } else { '✏️ حدّد سعرك' }); callback_data = "edit:$($Number):$mark" }
     @{ text = 'افتح الإعلان'; url = "https://haraj.com.sa/$($Item.id)/" }
 }
 function Read-Replies($WaitSeconds) {

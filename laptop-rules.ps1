@@ -169,6 +169,11 @@ function Get-Decision($s, $Rules) {
         if ($s.Chip -match 'Max|Ultra') { return New-Decision 'راجع' "معالج $($s.Chip)" }
         if ($s.State -eq 'جديد') { return New-Decision 'راجع' 'ماك جديد' $null $(if (-not $s.Chip) { 'المعالج' }) }
         if ($s.Chip) { return New-Decision 'هاته' "ماك $($s.Chip)" $Rules.mac.($s.Chip) }
+        # No chip in the ad. Macs up to 2019 are all Intel, and MacBook Pros from 2021 on are all M.
+        $year = $(if ($s.Title -match '(?<![0-9])(20[012]\d)(?![0-9])') { [int]$Matches[1] } elseif ($s.All -match '(?:mac ?book|ماك ?بو?ك)[^\n]{0,20}?(?<![0-9])(20[012]\d)(?![0-9])|(?:موديل|سنه|اصدار)\s*(20[012]\d)(?![0-9])') { [int]("$($Matches[1])$($Matches[2])") })
+        if ($year -and $year -le 2019) { return New-Decision 'استبعد' "ماك $year، يعني معالج إنتل" }
+        $pro = $s.Title -match '(?<![a-z])pro(?![a-z])|(?<![\u0621-\u064A])برو(?![\u0621-\u064A])' -or $s.All -match 'mac ?book\s*pro(?![a-z])|ماك ?بو?ك\s*برو(?![\u0621-\u064A])'
+        if ($pro -and $year -lt 2021) { return New-Decision 'استبعد' 'ماك برو من غير معالج M' }
         return New-Decision 'راجع' 'اسأل عن المعالج' $null 'المعالج'
     }
     $ultra = $s.Family -match 'Ultra'
@@ -243,10 +248,13 @@ function Get-AdResult($Ad, $Rules) {
 
 function Format-Money($n) { ([double]$n).ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' ريال' }
 
-# Section 10.
+# Section 10, with your two prices moved to the top so they are seen first.
 function Format-Result($r, $Number, $Age) {
     $none = 'غير مذكور'
     @(
+        "💰 أعرض عليه: $(if ($r.Offer) { Format-Money $r.Offer } else { 'محتاج سعر مني' })"
+        "🔝 أقصى سعر: $(if ($r.Max) { Format-Money $r.Max } else { 'محتاج سعر مني' })"
+        ''
         "رقم الإعلان: $Number"
         "القرار: $($r.Verdict)"
         "الجهاز: $($r.Name)"
@@ -258,8 +266,6 @@ function Format-Result($r, $Number, $Age) {
         "تاريخ الإعلان: $(if ($Age) { $Age } else { $none })"
         "السعر المعروض: $(if ($r.Price) { Format-Money $r.Price } else { $none })"
         "التفاوض: $($r.Talk)"
-        "أعرض عليه: $(if ($r.Offer) { Format-Money $r.Offer } else { 'محتاج سعر مني' })"
-        "أقصى سعر: $(if ($r.Max) { Format-Money $r.Max } else { 'محتاج سعر مني' })"
         "ملاحظة: $($r.Note)"
         "الرابط: $($r.Url)"
         "الرسالة: $($r.Message)"
