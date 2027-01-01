@@ -276,11 +276,14 @@ foreach ($ad in $new) {
     $old = $ad.Posted -and $now - $ad.Posted -gt 86400 * $config.maxAgeDays   # an old ad that was only renewed is not a new laptop
     if ($firstRun -or -not $inCity -or $old) { $seen.Add($ad.Id); continue }
     $r = Get-AdResult $ad $rules
-    if ($r.Verdict -eq 'استبعد') { $left += $r; $seen.Add($ad.Id) } else { $wanted += $r }
+    # Only laptops inside the specs are sent. One whose processor is not stated may carry the old Intel sticker,
+    # which cannot be seen from the text, so it is left out too.
+    $inside = $r.Verdict -eq 'هاته' -and $r.Cpu -notmatch 'غير مذكور'
+    if ($inside) { $wanted += $r } else { $left += $r; $seen.Add($ad.Id) }
 }
 try {
     if ($firstRun) { Send-Alert "✅ فلتر اللابتوبات اشتغل. هبعتلك الإعلانات الجديدة بس.`n📍 $(@($config.cities) -join '، ')" }
-    foreach ($r in @($wanted | Where-Object { $_.Verdict -eq 'هاته' }) + @($wanted | Where-Object { $_.Verdict -ne 'هاته' })) {
+    foreach ($r in $wanted) {
         $item = @{ id = $r.Id; name = $r.Name; message = $r.Message; status = 'pending'; approved = $null }
         Send-Alert (Format-Result $r $next $(if ($r.Posted) { Get-Age $r.Posted })) (Get-AskButtons $next $item)
         $book["$next"] = $item
