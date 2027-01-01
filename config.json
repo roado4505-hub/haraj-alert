@@ -1,5 +1,6 @@
 {
-  "searches": ["لابتوب", "لابتوب rtx", "لابتوب قيمنق", "laptop rtx", "ماك بوك", "macbook"],
+  "everyCheck": ["لابتوب", "ماك بوك"],
+  "takeTurns": ["لابتوب rtx", "لابتوب قيمنق", "laptop rtx", "macbook"],
   "cities": ["مكة", "جدة", "الطائف", "الرياض"],
   "maxAgeDays": 1
 }

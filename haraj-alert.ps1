@@ -176,12 +176,13 @@ if (-not $firstRun) {
         } catch { Write-Warning 'The saved messages could not be opened (was the bot token changed?). Starting a new list.' }
     }
 }
-function Save-State {
+function Save-State([switch]$Urgent) {
     if ($DryRun) { return }
     foreach ($old in @($book.Keys | Sort-Object { [int]$_ } -Descending | Select-Object -Skip 300)) { $book.Remove($old) }
     $state = [ordered]@{ seen = @($seen | Select-Object -Last 3000); next = $next; offset = $offset }
     if ($book.Count) { $state.book = Protect-Text ($book | ConvertTo-Json -Compress -Depth 4) }
     [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+    if ($Urgent) { [IO.File]::WriteAllText((Join-Path (Split-Path $StatePath) 'save-now'), '') }   # the workflow then saves to GitHub at once
 }
 
 # ---------- your replies ----------
@@ -214,7 +215,7 @@ function Read-Replies($WaitSeconds) {
             }
         }
     }
-    if ($updates.Count) { Save-State }
+    if ($updates.Count) { Save-State -Urgent }
 }
 
 if ($Listen -gt 0) {
@@ -228,7 +229,12 @@ if ($Listen -gt 0) {
 # ---------- new ads ----------
 $ads = @()
 $problems = @()
-foreach ($term in @($config.searches)) {
+# CHECK_NUMBER counts the checks in one run. The first reads everything; after that the main searches
+# are read every time and the others take turns, so Haraj is not flooded.
+$terms = @($config.everyCheck) + @($config.takeTurns)
+$number = [int]$env:CHECK_NUMBER
+if ($number -gt 1) { $terms = @($config.everyCheck) + @(@($config.takeTurns)[$number % @($config.takeTurns).Count]) }
+foreach ($term in $terms) {
     try { $ads += @(Get-HarajAds $term) } catch { $problems += "$($term): $($_.Exception.Message)" }
 }
 $problems | ForEach-Object { Write-Warning $_ }
@@ -258,6 +264,6 @@ try {
         Send-Alert "استبعدت كمان $($left.Count) إعلان. أهم سبب: $top."
     }
 } finally {
-    if ($new.Count) { Save-State }   # only when something changed, so GitHub gets no empty commits
+    if ($new.Count) { Save-State -Urgent:($sent -gt 0 -or $firstRun) }   # only when something changed, so GitHub gets no empty commits
 }
 Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), first run: $firstRun"
