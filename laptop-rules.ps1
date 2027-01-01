@@ -224,6 +224,18 @@ function Get-LaptopSpecs($Ad) {
 
 function New-Decision($Verdict, $Why, $Range, $Ask) { [pscustomobject]@{ Verdict = $Verdict; Why = $Why; Range = $Range; Ask = @($Ask | Where-Object { $_ }) } }
 
+# A Ryzen is priced like the Intel of the same class (Ryzen 5 = i5, 7 = i7, 9 = i9), as you approved. When that class
+# has several prices for one card, the lowest row is used. Returns nothing when your table has no price.
+function Get-RyzenRange($s, $Rules) {
+    if (-not $s.RyzenClass) { return }
+    $family = "i$($s.RyzenClass)"
+    if ($s.CardKind -eq 'rtx') {
+        foreach ($row in $Rules.withCard) { if ($row.cpu -contains $family -and $row.cards."$($s.Card)") { return , $row.cards."$($s.Card)" } }
+    } elseif ($s.CardKind -eq 'builtin' -and $Rules.noCard.$family) {
+        return , $(if ($s.State -eq 'جديد') { $Rules.noCard.$family.new } else { $Rules.noCard.$family.used })
+    }
+}
+
 # The first rule that fits is the decision. Price is never looked at here.
 function Get-Decision($s, $Rules) {
     if ($s.Skip) { return New-Decision 'استبعد' $s.Skip }
@@ -250,8 +262,10 @@ function Get-Decision($s, $Rules) {
     if ($s.Amd -and $s.RyzenRecent -eq $false) { return New-Decision 'استبعد' "رايزن قديم ($($s.RyzenModel))" }
     if ($s.CardKind -eq 'rtx' -and 4080, 4090, 5080, 5090 -contains $s.Card) { return New-Decision 'راجع' 'كارت من الفئة الغالية' }
     if ($byStickerOnly -and $s.CardKind -ne 'other') { return New-Decision 'هاته' 'استيكر حديث' $null $(@('موديل المعالج') + @(if ($s.CardKind -eq 'unknown') { 'كارت الشاشة' })) }
-    # Ryzen: no prices of yours yet, so no offer is made.
-    if ($s.Amd -and $s.RyzenRecent -and $s.CardKind -ne 'other') { return New-Decision 'هاته' 'رايزن' $null $(if ($s.CardKind -eq 'unknown') { 'كارت الشاشة' }) }
+    if ($s.Amd -and $s.RyzenRecent -and $s.CardKind -ne 'other') {
+        $range = Get-RyzenRange $s $Rules
+        return New-Decision 'هاته' "رايزن$(if ($range) { " بسعر i$($s.RyzenClass)" })" $range $(if ($s.CardKind -eq 'unknown') { 'كارت الشاشة' })
+    }
     if ($modern -and $s.CardKind -eq 'rtx') {
         foreach ($row in $Rules.withCard) {
             if ((($row.cpu -contains $s.Family) -and ($row.gens -contains $s.Gen)) -or ($row.orCpu -and $row.orCpu -eq $s.Family)) {
@@ -286,15 +300,6 @@ function Get-Offer($s, $Range) {
     [pscustomobject]@{ Offer = [int]$offer; Max = $max; Notes = $notes }
 }
 
-# Your own price for the Intel of the same class, only as a hint for you beside a Ryzen. The lowest row is used.
-function Get-IntelHint($s, $Rules) {
-    if (-not $s.Amd -or -not $s.RyzenClass -or $s.CardKind -notmatch 'rtx|builtin') { return $null }
-    $family = "i$($s.RyzenClass)"; $range = $null
-    if ($s.CardKind -eq 'rtx') { foreach ($row in $Rules.withCard) { if (-not $range -and $row.cpu -contains $family) { $range = $row.cards."$($s.Card)" } } }
-    elseif ($Rules.noCard.$family) { $range = $(if ($s.State -eq 'جديد') { $Rules.noCard.$family.new } else { $Rules.noCard.$family.used }) }
-    if ($range) { "للمقارنة، سعرك لـ $family زيه: $(if ($range[0]) { "$($range[0]) - " })$($range[1])" }
-}
-
 function Get-SellerMessage($Name, $Offer, $Ask) {
     if ($Offer -and -not @($Ask).Count) { return "السلام عليكم، بخصوص إعلان $Name، هل هو متاح؟ أقدر آخذه بـ $Offer ريال بعد الفحص. إذا يناسبك نتفق على موعد الاستلام." }
     if (@($Ask).Count) { return "السلام عليكم، بخصوص إعلان $Name، هل هو متاح؟ ممكن تذكر لي $(@($Ask) -join ' و')؟ وشكرًا." }
@@ -308,7 +313,7 @@ function Get-AdResult($Ad, $Rules) {
     $offer = $(if ($d.Verdict -eq 'هاته') { Get-Offer $s $d.Range })
     $ask = @($d.Ask)
     if (-not $offer -and -not $s.Price) { $ask += 'السعر' }
-    $notes = @($d.Why) + @($s.MacNote) + @($offer.Notes) + @(Get-IntelHint $s $Rules)
+    $notes = @($d.Why) + @($s.MacNote) + @($offer.Notes)
     if (@($s.FromPhoto).Count) { $notes += "$(@($s.FromPhoto) -join ' و') من الصورة بقراءة آلية، اتأكد بعينك" }
     if ($d.Verdict -eq 'راجع' -and -not $s.Mac -and -not $s.Amd -and -not $s.Gen -and $s.Family -notmatch 'Ultra') { $notes += 'بص على الاستيكر في الصورة: دايرة بيضاوية = استبعد، مربع أزرق = هاته' }
     if ($s.Broken) { $notes += 'الإعلان يذكر عطل' }
