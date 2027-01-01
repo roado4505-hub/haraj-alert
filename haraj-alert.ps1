@@ -174,7 +174,7 @@ if (-not $firstRun) {
         try {
             foreach ($entry in (Unprotect-Text $saved.book | ConvertFrom-Json).PSObject.Properties) {
                 $v = $entry.Value
-                $book[$entry.Name] = @{ id = $v.id; name = $v.name; message = $v.message; status = $v.status; approved = $v.approved }
+                $book[$entry.Name] = @{ id = $v.id; name = $v.name; message = $v.message; status = $v.status; approved = $v.approved; card = $v.card }
             }
         } catch { Write-Warning 'The saved messages could not be opened (was the bot token changed?). Starting a new list.' }
     }
@@ -222,19 +222,21 @@ function Get-ViewerCard($r, $Age) {
         "كارت الشاشة: $($r.Card)"
         "الرام والتخزين: $(if ($r.Ram) { $r.Ram } else { $none }) / $(if ($r.Disk) { $r.Disk } else { $none })"
         "المدينة: $(if ($r.City) { $r.City } else { $none })"
-        "تاريخ الإعلان: $(if ($Age) { $Age } else { $none })"
+        if ($Age) { "تاريخ الإعلان: $Age" }
         "السعر المعروض: $(if ($r.Price) { Format-Money $r.Price } else { $none })"
         "التفاوض: $($r.Talk)"
     ) -join "`n"
 }
-function Send-ToViewers($Text, $Buttons) {
+function Send-ToViewers($Text, $Buttons) {   # returns how many people got it
+    $reached = 0
     foreach ($id in @($people.Keys | Where-Object { $people[$_].status -eq 'watching' })) {
-        try { Send-Alert $Text $Buttons $id }
+        try { Send-Alert $Text $Buttons $id; $reached++ }
         catch {   # one person's problem must not stop your alerts; 403 = they blocked the bot
             if ($_.Exception.Message -match '\(403\)') { $people.Remove($id) }
             Write-Warning 'An alert did not reach one of the people watching.'
         }
     }
+    $reached
 }
 # A message from someone who is not you. Whatever it says, it can only ask to watch, or stop watching.
 function Read-Stranger($m) {
@@ -279,6 +281,15 @@ function Add-Contact($Contact) {
     $people[$id] = @{ name = $name; status = 'invited'; asks = 0 }
     Send-Alert "👤 سجلت $name. فاضل يفتح البوت ويدوس Start أو يبعت أي رسالة، وهيتضاف على طول." @(@{ text = '🗑 شيله'; callback_data = "remove:$id" })
 }
+# "ابعت 64": shows the people watching an ad that was sent before they joined.
+function Send-Again($Number) {
+    $n = "$([int]$Number)"; $item = $book[$n]
+    if (-not $item) { Send-Alert "مفيش إعلان برقم $n."; return }
+    if (-not @($people.Values | Where-Object { $_.status -eq 'watching' }).Count) { Send-Alert 'مفيش حد متضاف لسه. ضيف الشخص الأول، وبعدها ابعت الأمر تاني.'; return }
+    $card = $(if ($item.card) { $item.card } else { "💻 $($item.name)`n`nافتح الإعلان عشان تشوف التفاصيل والسعر." })
+    $reached = Send-ToViewers $card @(@{ text = 'افتح الإعلان'; url = "https://haraj.com.sa/$($item.id)/" })
+    Send-Alert $(if ($reached) { "📤 إعلان $n اتبعت للمشاهدين ($reached)." } else { "إعلان $n ماوصلش لحد. ممكن يكون الشخص قفل البوت." })
+}
 function Show-Viewers {
     $ids = @($people.Keys | Where-Object { $people[$_].status -eq 'watching' })
     if (-not $ids.Count) { Send-Alert 'مفيش حد بيشوف الإعلانات غيرك. عشان تضيف حد، ابعتله رابط البوت وخليه يدوس Start.'; return }
@@ -309,9 +320,10 @@ function Read-Replies($WaitSeconds) {
             elseif ($m.contact -and -not $forwarded) { Add-Contact $m.contact; $kind = 'you, a contact' }
             elseif ($m.text -and "$($m.chat.id)" -eq "$chatId") {
                 if ($m.text.Trim() -match '^(?:/people|المشاهدين|المتابعين)$') { Show-Viewers }
+                elseif (-not $forwarded -and ((Get-Norm $m.text).Trim() -replace '\s+', ' ') -match '^(?:ابعت|ارسل|شارك|عيد|اعد)(?: (?:الطلب|طلب|الاعلان|اعلان))?(?: رقم)? (\d{1,6})$') { Send-Again $Matches[1] }
                 else {
                     $reply = Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded
-                    if (-not $reply -and -not $forwarded) { Send-Alert "مفهمتش الرسالة دي. تقدر تكتب:`n• موافق 3`n• ارفض 3`n• عدّل 3 إلى 1700`n• المشاهدين`n`nعشان تضيف شخص: ابعتلي جهة اتصاله من تليجرام (📎 ثم جهة اتصال)، أو خليه يفتح البوت ويبعت أي رسالة." }
+                    if (-not $reply -and -not $forwarded) { Send-Alert "مفهمتش الرسالة دي. تقدر تكتب:`n• موافق 3`n• ارفض 3`n• عدّل 3 إلى 1700`n• المشاهدين`n• ابعت 3 (يوصل الإعلان للمشاهدين)`n`nعشان تضيف شخص: ابعتلي جهة اتصاله من تليجرام (📎 ثم جهة اتصال)، أو خليه يفتح البوت ويبعت أي رسالة." }
                 }
             }
         }
@@ -401,11 +413,12 @@ try {
     if ($firstRun) { Send-Alert "✅ فلتر اللابتوبات اشتغل. هبعتلك الإعلانات الجديدة بس.`n📍 $(@($config.cities) -join '، ')" }
     foreach ($r in $wanted) {
         $item = @{ id = $r.Id; name = $r.Name; message = $r.Message; status = 'pending'; approved = $null }
+        $item.card = Get-ViewerCard $r   # without the age, which changes
         Send-Alert (Format-Result $r $next $(if ($r.Posted) { Get-Age $r.Posted })) (Get-AskButtons $next $item)
         $book["$next"] = $item
         $next++; $sent++
         $seen.Add($r.Id)   # only after a successful send, so a failure is retried
-        Send-ToViewers (Get-ViewerCard $r $(if ($r.Posted) { Get-Age $r.Posted })) @(@{ text = 'افتح الإعلان'; url = $r.Url })
+        $null = Send-ToViewers (Get-ViewerCard $r $(if ($r.Posted) { Get-Age $r.Posted })) @(@{ text = 'افتح الإعلان'; url = $r.Url })
     }
     if ($sent -and $left.Count) {
         $top = @($left | Group-Object Why | Sort-Object Count -Descending)[0].Name
