@@ -2,6 +2,7 @@
 # The rules are in laptop-rules.ps1. Your prices come from the LAPTOP_RULES secret (or laptop-rules.json on this computer).
 # It only reads Haraj. A seller's message is handed to you after you press "موافق" under the ad (or type
 # "موافق <number>"); you send it yourself.
+# Other people can watch the ads, without your prices, after they press Start and you agree (see "people who watch").
 #   -DryRun      print messages instead of sending them, and save nothing
 #   -Listen N    wait N seconds for your replies instead of checking Haraj
 #   -ShowChatId  print your Telegram chat id (send your bot a message first)
@@ -45,9 +46,9 @@ function Invoke-Telegram($Method, $Body) {
     }
 }
 
-function Send-Alert($Text, $Buttons) {
+function Send-Alert($Text, $Buttons, $To = $chatId) {
     if ($DryRun) { Write-Host "----- message -----`n$Text"; return }
-    $message = @{ chat_id = "$chatId"; text = $Text }
+    $message = @{ chat_id = "$To"; text = $Text }
     if ($Buttons) { $message.reply_markup = @{ inline_keyboard = @($Buttons | ForEach-Object { ,@($_) }) } }   # each item is a button, or a row of them
     Invoke-Telegram 'sendMessage' $message | Out-Null
     Start-Sleep -Milliseconds 1100   # Telegram allows about 1 message a second per chat
@@ -163,7 +164,7 @@ function Unprotect-Text($Saved) {
 $rulesVersion = 4   # raise it after changing the rules, to check the last day's ads again
 $firstRun = -not (Test-Path $StatePath)
 $seen = New-Object 'System.Collections.Generic.List[string]'
-$book = @{}; $next = 1; $offset = 0L
+$book = @{}; $people = @{}; $next = 1; $offset = 0L
 if (-not $firstRun) {
     $saved = Read-JsonFile $StatePath
     foreach ($id in $saved.seen) { $seen.Add("$id") }
@@ -177,6 +178,10 @@ if (-not $firstRun) {
             }
         } catch { Write-Warning 'The saved messages could not be opened (was the bot token changed?). Starting a new list.' }
     }
+    if ($saved.people) {
+        try { foreach ($entry in (Unprotect-Text $saved.people | ConvertFrom-Json).PSObject.Properties) { $people[$entry.Name] = @{ name = $entry.Value.name; status = $entry.Value.status } } }
+        catch { Write-Warning 'The saved list of people could not be opened.' }
+    }
     # The list was made by older rules: read those ads once more, except the ones already sent with a number.
     if ($saved.rules -ne $rulesVersion) { $seen.Clear(); foreach ($item in $book.Values) { $seen.Add("$($item.id)") } }
 }
@@ -185,6 +190,7 @@ function Save-State([switch]$Urgent) {
     foreach ($old in @($book.Keys | Sort-Object { [int]$_ } -Descending | Select-Object -Skip 300)) { $book.Remove($old) }
     $state = [ordered]@{ seen = @($seen | Select-Object -Last 3000); next = $next; offset = $offset; rules = $rulesVersion }
     if ($book.Count) { $state.book = Protect-Text ($book | ConvertTo-Json -Compress -Depth 4) }
+    if ($people.Count) { $state.people = Protect-Text ($people | ConvertTo-Json -Compress -Depth 4) }
     [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
     if ($Urgent) { [IO.File]::WriteAllText((Join-Path (Split-Path $StatePath) 'save-now'), '') }   # the workflow then saves to GitHub at once
 }
@@ -201,6 +207,71 @@ function Get-AskButtons($Number, $Item) {
     @{ text = $(if ($Item.message -match 'آخذه بـ') { '✏️ عدّل السعر' } else { '✏️ حدّد سعرك' }); callback_data = "edit:$($Number):$mark" }
     @{ text = 'افتح الإعلان'; url = "https://haraj.com.sa/$($Item.id)/" }
 }
+
+# ---------- people who watch ----------
+# $people: Telegram id -> @{ name; status }, status = asked / watching / refused. Only you can change "asked" to "watching".
+# They get the ad without your offer, your maximum, the notes or the message, and their presses and texts approve nothing.
+function Get-ViewerCard($r, $Age) {
+    $none = 'غير مذكور'
+    @(
+        "💻 $($r.Name)"
+        ''
+        "الحالة: $($r.State)"
+        "المعالج: $($r.Cpu)"
+        "كارت الشاشة: $($r.Card)"
+        "الرام والتخزين: $(if ($r.Ram) { $r.Ram } else { $none }) / $(if ($r.Disk) { $r.Disk } else { $none })"
+        "المدينة: $(if ($r.City) { $r.City } else { $none })"
+        "تاريخ الإعلان: $(if ($Age) { $Age } else { $none })"
+        "السعر المعروض: $(if ($r.Price) { Format-Money $r.Price } else { $none })"
+        "التفاوض: $($r.Talk)"
+    ) -join "`n"
+}
+function Send-ToViewers($Text, $Buttons) {
+    foreach ($id in @($people.Keys | Where-Object { $people[$_].status -eq 'watching' })) {
+        try { Send-Alert $Text $Buttons $id }
+        catch {   # one person's problem must not stop your alerts; 403 = they blocked the bot
+            if ($_.Exception.Message -match '\(403\)') { $people.Remove($id) }
+            Write-Warning 'An alert did not reach one of the people watching.'
+        }
+    }
+}
+# A message from someone who is not you. The only things it can do are ask to watch, and stop watching.
+function Read-Stranger($m) {
+    $id = "$($m.from.id)"
+    if ($m.chat.type -ne 'private' -or $m.from.is_bot -or $id -notmatch '^\d+$' -or "$($m.chat.id)" -ne $id) { return }
+    if ($m.text -match '^/stop\b' -and $people[$id].status -eq 'watching') {
+        $name = $people[$id].name; $people.Remove($id)
+        try { Send-Alert 'تمام، مش هيوصلك إعلانات تاني. لو رجعت في رأيك ابعت /start' $null $id } catch {}
+        Send-Alert "👤 $name وقف متابعة الإعلانات."
+        return
+    }
+    if ($m.text -notmatch '^/start\b' -or $people[$id] -or $people.Count -ge 30) { return }   # each person can ask once
+    $name = ("$($m.from.first_name) $($m.from.last_name)" -replace '[\s\p{C}]+', ' ').Trim(); if ($name.Length -gt 40) { $name = $name.Substring(0, 40) }
+    if (-not $name) { $name = 'بدون اسم' }
+    if ($m.from.username) { $name += " (@$($m.from.username))" }
+    Send-Alert "👤 شخص طالب يشوف الإعلانات:`n$name`n`nلو وافقت هيوصله الإعلانات المطابقة من غير أسعارك. لو مش عارفه ارفض." (, @(@{ text = '✅ ضيفه'; callback_data = "add:$id" }, @{ text = '🚫 ارفض'; callback_data = "refuse:$id" }))
+    $people[$id] = @{ name = $name; status = 'asked' }
+    try { Send-Alert 'طلبك وصل لصاحب البوت. أول ما يوافق هتوصلك الإعلانات هنا.' $null $id } catch {}
+}
+# Your decision about a person.
+function Set-Viewer($Verb, $Id) {
+    $person = $people[$Id]
+    if (-not $person) { Send-Alert 'الشخص ده مش في القايمة. خليه يبعت /start للبوت تاني.'; return }
+    if ($Verb -eq 'add') {
+        if ($person.status -ne 'watching') {
+            $person.status = 'watching'
+            try { Send-Alert "✅ اتضفت. هتوصلك إعلانات اللابتوبات الجديدة هنا.`nعشان توقفها ابعت /stop" $null $Id } catch {}
+        }
+        Send-Alert "✅ $($person.name) بقى يشوف الإعلانات الجديدة." @(@{ text = '🗑 شيله'; callback_data = "remove:$Id" })
+    } elseif ($Verb -eq 'refuse') { $person.status = 'refused'; Send-Alert "🚫 اترفض: $($person.name)" @(@{ text = '↩️ رجعت في رأيي، ضيفه'; callback_data = "add:$Id" }) }
+    else { $people.Remove($Id); Send-Alert "🗑 اتشال: $($person.name). مش هيوصله إعلانات." }
+}
+function Show-Viewers {
+    $ids = @($people.Keys | Where-Object { $people[$_].status -eq 'watching' })
+    if (-not $ids.Count) { Send-Alert 'مفيش حد بيشوف الإعلانات غيرك. عشان تضيف حد، ابعتله رابط البوت وخليه يدوس Start.'; return }
+    Send-Alert "👥 اللي بيشوفوا الإعلانات: $($ids.Count)`nدوس على الاسم عشان تشيله." @($ids | ForEach-Object { @{ text = "🗑 $($people[$_].name)"; callback_data = "remove:$_" } })
+}
+
 function Read-Replies($WaitSeconds) {
     $updates = @((Invoke-Telegram 'getUpdates' @{ offset = $offset; timeout = $WaitSeconds; allowed_updates = @('message', 'callback_query') }).result | Where-Object { $_ })
     foreach ($u in $updates) {
@@ -216,10 +287,15 @@ function Read-Replies($WaitSeconds) {
                 elseif ($verb -eq 'edit') { Send-Alert "اكتب السعر الجديد بالشكل ده:`n`nعدّل $n إلى 1700" }
                 else { $reply = Read-Approval $book "$(if ($verb -eq 'ok') { 'موافق' } else { 'ارفض' }) $n" $press.from.id $chatId }
             }
+            elseif ("$($press.from.id)" -eq "$chatId" -and $press.data -match '^(add|refuse|remove):(\d+)$') { Set-Viewer $Matches[1] $Matches[2] }
         } else {
             $m = $u.message
             $forwarded = [bool]($m.forward_origin -or $m.forward_date -or $m.via_bot)
-            if ($m.text -and "$($m.chat.id)" -eq "$chatId") { $reply = Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded }
+            if ("$($m.from.id)" -ne "$chatId") { if ($m.text) { Read-Stranger $m } }
+            elseif ($m.text -and "$($m.chat.id)" -eq "$chatId") {
+                if ($m.text.Trim() -match '^(?:/people|المشاهدين|المتابعين)$') { Show-Viewers }
+                else { $reply = Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded }
+            }
         }
         if ($reply) {
             $n = $reply.Number; $item = $book[$n]
@@ -310,6 +386,7 @@ try {
         $book["$next"] = $item
         $next++; $sent++
         $seen.Add($r.Id)   # only after a successful send, so a failure is retried
+        Send-ToViewers (Get-ViewerCard $r $(if ($r.Posted) { Get-Age $r.Posted })) @(@{ text = 'افتح الإعلان'; url = $r.Url })
     }
     if ($sent -and $left.Count) {
         $top = @($left | Group-Object Why | Sort-Object Count -Descending)[0].Name
