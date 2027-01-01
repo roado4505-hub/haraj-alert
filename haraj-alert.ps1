@@ -1,9 +1,13 @@
 ﻿# Haraj search -> Telegram alerts. Works in Windows PowerShell 5.1 and PowerShell 7.
-#   -DryRun      print messages instead of sending them
+# The rules are in laptop-rules.ps1. Your prices come from the LAPTOP_RULES secret (or laptop-rules.json on this computer).
+# It only reads Haraj. A seller's message is handed to you after you reply "موافق <number>"; you send it yourself.
+#   -DryRun      print messages instead of sending them, and save nothing
+#   -Listen N    wait N seconds for your replies instead of checking Haraj
 #   -ShowChatId  print your Telegram chat id (send your bot a message first)
 param(
     [switch]$DryRun,
     [switch]$ShowChatId,
+    [int]$Listen = 0,
     [string]$StatePath = (Join-Path $PSScriptRoot 'seen.json')
 )
 
@@ -28,10 +32,10 @@ if (-not $token -and (Test-Path $localFile)) {
 }
 
 function Invoke-Telegram($Method, $Body) {
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress))
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress -Depth 6))
     try {
         Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/$Method" `
-            -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 30
+            -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 60
     } catch {
         # Never print the original error: it can contain the URL, and so the token.
         $code = 'no response'
@@ -40,9 +44,11 @@ function Invoke-Telegram($Method, $Body) {
     }
 }
 
-function Send-Alert($Text) {
-    if ($DryRun) { Write-Output "----- message -----`n$Text"; return }
-    Invoke-Telegram 'sendMessage' @{ chat_id = "$chatId"; text = $Text } | Out-Null
+function Send-Alert($Text, $Buttons) {
+    if ($DryRun) { Write-Host "----- message -----`n$Text"; return }
+    $message = @{ chat_id = "$chatId"; text = $Text }
+    if ($Buttons) { $message.reply_markup = @{ inline_keyboard = @($Buttons | ForEach-Object { ,@($_) }) } }   # one button a row
+    Invoke-Telegram 'sendMessage' $message | Out-Null
     Start-Sleep -Milliseconds 1100   # Telegram allows about 1 message a second per chat
 }
 
@@ -79,63 +85,6 @@ if (-not $DryRun -and (-not $token -or -not $chatId)) {
 # Haraj writes cities both ways (e.g. final heh or teh marbuta), so compare a simplified form.
 function Get-PlainText($s) {
     (("$s" -replace '[أإآ]', 'ا') -replace 'ة', 'ه' -replace '[ىئ]', 'ي' -replace '\s+', ' ').Trim().ToLowerInvariant()
-}
-
-# Text for reading specs: lower case, Western digits, one form of alef.
-function Get-SpecText($s) {
-    $t = "$s".ToLowerInvariant() -replace '[أإآ]', 'ا' -replace 'ـ', ''
-    for ($d = 0; $d -le 9; $d++) { $t = $t.Replace([string][char](0x0660 + $d), "$d") }
-    $t
-}
-
-$laptopWords = 'لابتوب|لاب توب|laptop|notebook|نوت ?بوك|محمول|legion|ليجن|\brog\b|\btuf\b|nitro|نيترو|predator|omen|victus|katana|cyborg|\bloq\b|zephyrus|alienware|ideapad|vivobook|thinkpad'
-$desktopWords = 'بي ?سي|\bpc\b|كيس|تجميع|مذربورد|ماذربورد|motherboard|مبرد مائي|بورسبلاي|باور سبلاي|power ?supply|desktop|مكتبي'
-
-# Returns e.g. "i7-13620h", "other" when only other Intel Core models are named, or $null.
-function Find-Cpu($t, $wanted) {
-    $other = $null
-    foreach ($m in [regex]::Matches($t, '(?:^|[^a-z0-9])(?:core\s*)?i\s?-?([3579])(?:\s?-?\s?\d{4,5}[a-z]{0,3})?(?![a-z0-9])')) {
-        $start = [Math]::Max(0, $m.Index - 12)
-        if ($t.Substring($start, $m.Index + 1 - $start) -match 'يعادل|مثل|بقوة|بقوه') { continue }   # "equal to an i5"
-        if ($wanted -contains ('i' + $m.Groups[1].Value)) {
-            return (($m.Value -replace '^[^a-z]+', '') -replace '\s+', '' -replace '^core', '')
-        }
-        $other = 'other'
-    }
-    $other
-}
-
-function Find-Gpu($t, $min, $max) {
-    $patterns = @(
-        '(?:rtx|gtx|nvidia|geforce|انفيديا|نفيديا|كرت|كارت|ار ?تي ?اكس)[^0-9]{0,25}?([2-5]0[5-9]0)(?![0-9])',
-        '(?:^|[^0-9])([2-5]0[5-9]0)\s*(?:ti|rtx|super)(?![a-z])'
-    )
-    foreach ($p in $patterns) {
-        foreach ($m in [regex]::Matches($t, $p)) {
-            $n = [int]$m.Groups[1].Value
-            if ($n -ge $min -and $n -le $max) { return $n }
-        }
-    }
-    $null
-}
-
-# Returns the RAM in GB, $false when only sizes outside the range are named, or $null when none is.
-function Find-Ram($t, $min, $max) {
-    $patterns = @(
-        '(?:رام|ram|ذاكره|ذاكرة|ميموري|memory)[^0-9]{0,15}(\d{1,2})(?![0-9])',
-        '(?:^|[^0-9])(\d{1,2})\s*(?:gb|g|جيجا|جيقا|قيقا|جيغا|جيجابايت)?\s*(?:رام|ram)(?![a-z])'
-    )
-    $values = @()
-    foreach ($p in $patterns) {
-        foreach ($m in [regex]::Matches($t, $p)) {
-            $g = $m.Groups[1]
-            if ($t.Substring(0, $g.Index).TrimEnd() -match 'ddr$') { continue }   # "ddr4" is not 4GB
-            $values += [int]$g.Value
-        }
-    }
-    foreach ($v in $values) { if ($v -ge $min -and $v -le $max) { return $v } }
-    if ($values.Count) { return $false }
-    $null
 }
 
 function Get-HarajAds($Term) {
@@ -183,40 +132,100 @@ function Get-Age($Posted) {
     "من $([Math]::Floor($m / 1440)) يوم"
 }
 
+. (Join-Path $PSScriptRoot 'laptop-rules.ps1')
 $config = Read-JsonFile (Join-Path $PSScriptRoot 'config.json')
 $cities = @($config.cities | Where-Object { $_ } | ForEach-Object { Get-PlainText $_ })
-$exclude = @($config.excludeWords | Where-Object { $_ } | ForEach-Object { Get-PlainText $_ })
+$rulesFile = Join-Path $PSScriptRoot 'laptop-rules.json'
+if ($env:LAPTOP_RULES) { $rules = $env:LAPTOP_RULES | ConvertFrom-Json }
+elseif (Test-Path $rulesFile) { $rules = Read-JsonFile $rulesFile }
+if (-not $rules.withCard -or -not $rules.noCard -or -not $rules.mac) { throw 'The LAPTOP_RULES secret is missing or incomplete.' }
 
-$specs = $config.specs
-$cpus = @($specs.cpus | ForEach-Object { "$_".ToLowerInvariant() })
-
-# Returns the specs line for a wanted ad ('' when no spec filter is set), or $null to skip it.
-function Get-Match($Ad) {
-    if ($cities.Count -and $cities -notcontains (Get-PlainText $Ad.City)) { return $null }
-    if ($Ad.Price -le 0) { if (-not $config.includeWithoutPrice) { return $null } }
-    elseif ($config.maxPrice -and $Ad.Price -gt $config.maxPrice) { return $null }
-    $all = Get-PlainText "$($Ad.Title) $($Ad.Text)"
-    foreach ($word in $exclude) { if ($all.Contains($word)) { return $null } }
-    if (-not $specs.enabled) { return '' }
-
-    $title = Get-SpecText $Ad.Title
-    $body = ((Get-SpecText $Ad.Text) -split 'كلمات (?:مفتاحي|دلالي|بحث)|keywords|tags\s*:')[0]   # drop keyword stuffing
-    $t = "$title `n $body"
-    if ($t -notmatch $laptopWords) { return $null }
-    if ($t -match $desktopWords -and $title -notmatch $laptopWords) { return $null }
-    $cpu = Find-Cpu $t $cpus
-    if (-not $cpu -or $cpu -eq 'other') { return $null }
-    $gpu = Find-Gpu $t $specs.gpuMin $specs.gpuMax
-    if (-not $gpu) { return $null }
-    $ram = Find-Ram $t $specs.ramMin $specs.ramMax
-    if ($ram -is [bool]) { return $null }
-    if ($null -eq $ram) {
-        if (-not $specs.includeUnknownRam) { return $null }
-        $ramText = 'الرام مش مذكور'
-    } else { $ramText = "رام $($ram)GB" }
-    "$cpu · RTX $gpu · $ramText"
+# ---------- saved state ----------
+# The repository is public, so offers and messages are saved encrypted with a key made from the bot token.
+function Get-Aes {
+    $aes = [Security.Cryptography.Aes]::Create()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $aes.Key = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("laptop-book:$token"))
+    $aes
+}
+function Protect-Text($Text) {
+    $aes = Get-Aes; $aes.GenerateIV()
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+    [Convert]::ToBase64String($aes.IV + $aes.CreateEncryptor().TransformFinalBlock($bytes, 0, $bytes.Length))
+}
+function Unprotect-Text($Saved) {
+    $all = [Convert]::FromBase64String($Saved); $aes = Get-Aes
+    $aes.IV = [byte[]]$all[0..15]
+    [Text.Encoding]::UTF8.GetString($aes.CreateDecryptor().TransformFinalBlock($all, 16, $all.Length - 16))
 }
 
+$firstRun = -not (Test-Path $StatePath)
+$seen = New-Object 'System.Collections.Generic.List[string]'
+$book = @{}; $next = 1; $offset = 0L
+if (-not $firstRun) {
+    $saved = Read-JsonFile $StatePath
+    foreach ($id in $saved.seen) { $seen.Add("$id") }
+    if ($saved.next) { $next = [int]$saved.next }
+    if ($saved.offset) { $offset = [long]$saved.offset }
+    if ($saved.book) {
+        try {
+            foreach ($entry in (Unprotect-Text $saved.book | ConvertFrom-Json).PSObject.Properties) {
+                $v = $entry.Value
+                $book[$entry.Name] = @{ id = $v.id; name = $v.name; message = $v.message; status = $v.status; approved = $v.approved }
+            }
+        } catch { Write-Warning 'The saved messages could not be opened (was the bot token changed?). Starting a new list.' }
+    }
+}
+function Save-State {
+    if ($DryRun) { return }
+    foreach ($old in @($book.Keys | Sort-Object { [int]$_ } -Descending | Select-Object -Skip 300)) { $book.Remove($old) }
+    $state = [ordered]@{ seen = @($seen | Select-Object -Last 3000); next = $next; offset = $offset }
+    if ($book.Count) { $state.book = Protect-Text ($book | ConvertTo-Json -Compress -Depth 4) }
+    [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+}
+
+# ---------- your replies ----------
+function Read-Replies($WaitSeconds) {
+    $updates = @((Invoke-Telegram 'getUpdates' @{ offset = $offset; timeout = $WaitSeconds; allowed_updates = @('message') }).result | Where-Object { $_ })
+    foreach ($u in $updates) {
+        $m = $u.message
+        $forwarded = [bool]($m.forward_origin -or $m.forward_date -or $m.via_bot)
+        $private = "$($m.chat.id)" -eq "$chatId"
+        $reply = $(if ($m.text -and $private) { Read-Approval $book $m.text $m.from.id $chatId -Forwarded:$forwarded })
+        $script:offset = [long]$u.update_id + 1
+        if ($reply) {
+            $n = $reply.Number; $item = $book[$n]
+            switch -Regex ($reply.Action) {
+                '^approved$' {
+                    $text = Get-ApprovedMessage $book $n
+                    Save-State
+                    $buttons = @(@{ text = 'افتح الإعلان'; url = "https://haraj.com.sa/$($item.id)/" })
+                    if ($text.Length -le 256) { $buttons = @(@{ text = 'انسخ الرسالة'; copy_text = @{ text = $text } }) + $buttons }
+                    try {
+                        Send-Alert "✅ رسالة $n معتمدة. انسخها وابعتها من رسائل حراج:"
+                        Send-Alert $text $buttons
+                    } catch { $item.status = 'pending'; $item.approved = $null; Save-State; throw }   # not delivered: you can approve again
+                }
+                '^changed$' { Save-State; Send-Alert "✏️ رسالة $n بعد التعديل، في انتظار موافقتك:`n`n$($item.message)`n`nرد بـ: موافق $n" }
+                '^rejected$' { Save-State; Send-Alert "🚫 رسالة $n اتلغت." }
+                '^missing$' { Send-Alert "مفيش إعلان برقم $n." }
+                '^already-released$' { Send-Alert "رسالة $n طلعتلك قبل كده. لو عاوز سعر تاني رد بـ: عدّل $n إلى (السعر)" }
+                '^already-rejected$' { Send-Alert "رسالة $n كانت ملغية. لو رجعت في رأيك رد بـ: عدّل $n إلى (السعر)" }
+            }
+        }
+    }
+    if ($updates.Count) { Save-State }
+}
+
+if ($Listen -gt 0) {
+    $until = (Get-Date).AddSeconds($Listen)
+    while (($left = [int]($until - (Get-Date)).TotalSeconds) -gt 0) {
+        try { Read-Replies ([Math]::Min(40, $left)) } catch { Write-Warning $_.Exception.Message; Start-Sleep -Seconds ([Math]::Min(15, $left)) }
+    }
+    return
+}
+
+# ---------- new ads ----------
 $ads = @()
 $problems = @()
 foreach ($term in @($config.searches)) {
@@ -226,46 +235,29 @@ $problems | ForEach-Object { Write-Warning $_ }
 $ads = @($ads | Sort-Object Id -Unique)
 if (-not $ads.Count) { throw 'No ads could be read from Haraj.' }
 
-$firstRun = -not (Test-Path $StatePath)
-$seen = New-Object 'System.Collections.Generic.List[string]'
-if (-not $firstRun) { foreach ($id in (Read-JsonFile $StatePath).seen) { $seen.Add("$id") } }
-
 $new = @($ads | Where-Object { -not $seen.Contains($_.Id) })
-$sent = 0
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$sent = 0; $wanted = @(); $left = @()
+foreach ($ad in $new) {
+    $inCity = -not $cities.Count -or $cities -contains (Get-PlainText $ad.City)
+    $old = $ad.Posted -and $now - $ad.Posted -gt 86400 * $config.maxAgeDays   # an old ad that was only renewed is not a new laptop
+    if ($firstRun -or -not $inCity -or $old) { $seen.Add($ad.Id); continue }
+    $r = Get-AdResult $ad $rules
+    if ($r.Verdict -eq 'استبعد') { $left += $r; $seen.Add($ad.Id) } else { $wanted += $r }
+}
 try {
-    if ($firstRun) {
-        $summary = 'كل إعلانات: ' + (@($config.searches) -join '، ')
-        if ($specs.enabled) {
-            $summary = "لابتوبات $(($specs.cpus) -join ' أو ') · RTX من $($specs.gpuMin) لـ $($specs.gpuMax) · رام من $($specs.ramMin) لـ $($specs.ramMax)GB"
-        }
-        if ($cities.Count) { $summary += "`n📍 " + (@($config.cities) -join '، ') }
-        Send-Alert "✅ تنبيهات حراج اشتغلت. هبعتلك الإعلانات الجديدة بس:`n$summary"
-        foreach ($ad in $new) { $seen.Add($ad.Id) }
-    } else {
-        foreach ($ad in $new) {
-            $match = Get-Match $ad
-            # An old ad that was only renewed is not a new laptop.
-            if ($ad.Posted -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $ad.Posted -gt 86400) { $match = $null }
-            if ($null -ne $match) {
-                $price = 'غير محدد'
-                if ($ad.Price -gt 0) { $price = $ad.Price.ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' ريال' }
-                $text = ($ad.Text -replace '\s+', ' ')
-                if ($text.Length -gt 300) { $text = $text.Substring(0, 300) + '…' }
-                $specLine = ''
-                if ($match) { $specLine = "`n⚙️ $match" }
-                $ageLine = ''
-                if ($ad.Posted) { $ageLine = "`n🕒 منشور $(Get-Age $ad.Posted)" }
-                Send-Alert "💻 $($ad.Title)$specLine`n💰 $price`n📍 $($ad.City)$ageLine`n`n$text`n`nhttps://haraj.com.sa/$($ad.Id)/"
-                $sent++
-            }
-            $seen.Add($ad.Id)   # only after a successful send, so a failure is retried
-        }
+    if ($firstRun) { Send-Alert "✅ فلتر اللابتوبات اشتغل. هبعتلك الإعلانات الجديدة بس.`n📍 $(@($config.cities) -join '، ')" }
+    foreach ($r in @($wanted | Where-Object { $_.Verdict -eq 'هاته' }) + @($wanted | Where-Object { $_.Verdict -ne 'هاته' })) {
+        Send-Alert (Format-Result $r $next $(if ($r.Posted) { Get-Age $r.Posted }))
+        $book["$next"] = @{ id = $r.Id; name = $r.Name; message = $r.Message; status = 'pending'; approved = $null }
+        $next++; $sent++
+        $seen.Add($r.Id)   # only after a successful send, so a failure is retried
+    }
+    if ($sent -and $left.Count) {
+        $top = @($left | Group-Object Why | Sort-Object Count -Descending)[0].Name
+        Send-Alert "استبعدت كمان $($left.Count) إعلان. أهم سبب: $top."
     }
 } finally {
-    # Write only when something changed, so GitHub gets no empty commits.
-    if ($seen.Count -and $new.Count) {
-        $keep = @($seen | Select-Object -Last 2000)
-        [IO.File]::WriteAllText($StatePath, (@{ seen = $keep } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
-    }
+    if ($new.Count) { Save-State }   # only when something changed, so GitHub gets no empty commits
 }
-Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, first run: $firstRun"
+Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), first run: $firstRun"
