@@ -68,12 +68,58 @@ function Find-Cards($t, $Price) {
     @($all | Select-Object -Unique)
 }
 
+# The Ryzen named in the text: its class (3, 5, 7, 9), model, and whether it is recent. Recent = 5000 series or
+# newer, the years of Intel generation 11 and up. A 40 or 50 series RTX only came with recent ones.
+function Find-Ryzen($t, $Card, $Price) {
+    $class = $null; $model = $null
+    foreach ($m in [regex]::Matches($t, '(?:ryzen|رايزن|ريزن|رايزين)\s*(?:tm|\(tm\))?\s*(?:ai\s*)?(?:max\+?\s*)?(?:([3579])(?![0-9]))?\s*(?:pro\s*)?(?:hx\s*)?[-\s]*(?:(\d{3,4})\s?(hs|hx|h|u|x3d)?(?![0-9a-z]))?')) {
+        if (-not $class -and $m.Groups[1].Value) { $class = $m.Groups[1].Value }
+        $n = $m.Groups[2].Value
+        if (-not $n -or $model) { continue }
+        if ($n.Length -eq 3) { if ($n -notmatch '^[1-4]\d0$|^3[679]5$') { continue } }
+        elseif (-not $m.Groups[3].Value -and ($script:Cards -contains [int]$n -or [int]$n -eq $Price -or $n -match '^(?:1000|1024|20[0-2]\d)$')) { continue }
+        $model = "$n$($m.Groups[3].Value)".ToUpper()
+    }
+    $recent = $(if ($model -match '^\d{4}') { [int]$model.Substring(0, 1) -ge 5 } elseif ($model) { $true } elseif ($Card -ge 4050) { $true })
+    [pscustomobject]@{ Class = $class; Model = $model; Recent = $recent }
+}
+
+# What the photos say. $Photos is the list from read-photos.ps1. Numbers come first; the sticker's look is used only without them.
+# The modern sticker is a solid blue square whose logo is read as "CORe"; the old one is read as "CORE" or has "inside".
+function Read-Photos($Photos) {
+    $o = [ordered]@{ Cpu = $null; Gen = $null; Sticker = $null; Ryzen = $null; Card = $null; Chip = $null }
+    $texts = @($Photos | Where-Object { $_.text })
+    if (-not $texts.Count) { return [pscustomobject]$o }
+    $t = Get-Norm (@($texts | ForEach-Object { $_.text }) -join "`n")
+    $cpus = @(Find-Cpus $t)
+    $o.Cpu = @($cpus | Where-Object { $_.Gen })[0]
+    if (-not $o.Cpu) { $o.Cpu = @($cpus | Where-Object { $_.Family -match 'Ultra' -and $_.Model })[0] }
+    if ($t -match '(?<![0-9])(\d{1,2})th gen' -and [int]$Matches[1] -ge 4 -and [int]$Matches[1] -le 14) { $o.Gen = [int]$Matches[1] }
+    $new = @($texts | Where-Object { $_.text -cmatch '[Cc][O0o]Re' -or ($_.kind -eq 'blue' -and $_.text -match 'c[o0]re') }).Count
+    $old = @($texts | Where-Object { $_.text -match 'celeron|pentium' -or ($_.text -match 'inside' -and $_.text -match 'intel|core') }).Count
+    if ($new -and -not $old) { $o.Sticker = 'new' } elseif ($old -and -not $new) { $o.Sticker = 'old' }
+    if ($t -match 'ryzen') { $o.Ryzen = Find-Ryzen $t 0 0 }
+    $cards = @([regex]::Matches($t, 'rtx\s?(\d{4})(?![0-9])') | ForEach-Object { [int]$_.Groups[1].Value } | Where-Object { $script:Cards -contains $_ } | Select-Object -Unique)
+    if ($cards.Count -eq 1) { $o.Card = $cards[0] }
+    if ($t -match 'apple m([1-5])\s*(pro|max|ultra)?(?![a-z])') { $o.Chip = ("M$($Matches[1]) " + (Get-Culture).TextInfo.ToTitleCase("$($Matches[2])")).Trim() }
+    [pscustomobject]$o
+}
+
+# True when the text leaves out something that the photos may show.
+function Test-NeedsPhotos($s) {
+    if ($s.Skip -or $s.Many -or ($s.Gen -and $s.Gen -le 10) -or $s.RyzenRecent -eq $false) { return $false }
+    if ($s.Mac) { return -not $s.Chip }
+    if ($s.Amd) { return $null -eq $s.RyzenRecent -or $s.CardKind -eq 'unknown' }
+    (-not $s.Gen -and $s.Family -notmatch 'Ultra') -or $s.CardKind -eq 'unknown'
+}
+
 function Get-LaptopSpecs($Ad) {
     $title = Get-Norm $Ad.Title
     $body = ((Get-Norm $Ad.Text) -split 'كلمات (?:مفتاحي|دلالي|بحث)|keywords|tags\s*:')[0]   # drop keyword stuffing
     $t = "$title `n $body"
     $s = [ordered]@{ Title = $title; All = $t; Skip = $null; Mac = $false; Chip = $null; MacNote = $null; Family = $null; Gen = $null; Model = $null
-        Card = $null; CardKind = 'unknown'; Amd = $false; Many = $false; State = 'غير مذكور'; Ram = $null; Disk = $null; Price = 0; Talk = 'غير مذكور'; Broken = $false }
+        Card = $null; CardKind = 'unknown'; Amd = $false; Many = $false; State = 'غير مذكور'; Ram = $null; Disk = $null; Price = 0; Talk = 'غير مذكور'; Broken = $false
+        Sticker = $null; FromPhoto = @(); RyzenClass = $null; RyzenModel = $null; RyzenRecent = $null }
 
     # --- asking price (1, 5, 100 are placeholders on Haraj) ---
     if ($Ad.Price -ge 300) { $s.Price = [int]$Ad.Price }
@@ -155,6 +201,24 @@ function Get-LaptopSpecs($Ad) {
     $m = [regex]::Match($r, '(?<![0-9])(128|256|500|512|1000|1024)\s*(?:gb|g|جيجا\S*|جيقا|قيقا|جيغا|ssd|nvme|هارد)|(?:ssd|nvme|هارد\S*|تخزين\S*|مساح\S*|storage)[^0-9\n]{0,15}(128|256|500|512|1000|1024)(?![0-9])|(?<![0-9])([1-4])\s*(?:tb|tera|تيرا|تيرابايت|t(?![a-z]))')
     if ($m.Success) { $s.Disk = $(if ($m.Groups[3].Value) { $m.Groups[3].Value + 'TB' } else { $m.Groups[1].Value + $m.Groups[2].Value + 'GB' }) }
     elseif ($r -match '(?:واحد|1)?\s*(?:تيرا|(?<![a-z])tera)(?![a-z])') { $s.Disk = '1TB' }
+    # --- Ryzen, then whatever only the photos show (what is written in the ad always wins) ---
+    if ($s.Amd) { $z = Find-Ryzen $t $s.Card $s.Price; $s.RyzenClass = $z.Class; $s.RyzenModel = $z.Model; $s.RyzenRecent = $z.Recent }
+    if ($Ad.Photos) {
+        $f = Read-Photos $Ad.Photos
+        if ($s.Mac) { if (-not $s.Chip -and $f.Chip) { $s.Chip = $f.Chip; $s.FromPhoto += 'المعالج' } }
+        else {
+            if (-not $s.Family -and -not $s.Gen -and -not $s.Amd -and $f.Ryzen -and -not $f.Cpu) { $s.Amd = $true }
+            if ($s.Amd) {
+                if ($f.Ryzen.Model -and -not $s.RyzenModel -and (-not $s.RyzenClass -or $s.RyzenClass -eq $f.Ryzen.Class)) { $s.RyzenClass = $f.Ryzen.Class; $s.RyzenModel = $f.Ryzen.Model; $s.RyzenRecent = $f.Ryzen.Recent; $s.FromPhoto += 'المعالج' }
+            } elseif (-not $s.Gen -and $s.Family -notmatch 'Ultra') {
+                if ($f.Cpu -and (-not $s.Family -or $s.Family -eq $f.Cpu.Family)) { $s.Family = $f.Cpu.Family; $s.Gen = $f.Cpu.Gen; $s.Model = $f.Cpu.Model; $s.FromPhoto += 'المعالج' }
+                elseif (-not $f.Cpu -and $f.Gen) { $s.Gen = $f.Gen; $s.FromPhoto += 'الجيل' }
+                elseif (-not $f.Cpu -and $f.Sticker) { $s.Sticker = $f.Sticker; $s.FromPhoto += 'الاستيكر' }
+            }
+            if ($s.CardKind -eq 'unknown' -and $f.Card) { $s.Card = $f.Card; $s.CardKind = 'rtx'; $s.FromPhoto += 'الكارت' }
+            if ($s.Amd -and $null -eq $s.RyzenRecent -and $s.Card -ge 4050) { $s.RyzenRecent = $true }
+        }
+    }
     [pscustomobject]$s
 }
 
@@ -180,8 +244,14 @@ function Get-Decision($s, $Rules) {
     $modern = $ultra -or ($s.Family -and $s.Gen -ge 11)
     if ($s.Many) { return New-Decision 'راجع' 'الإعلان فيه أكتر من جهاز' }
     if (-not $ultra -and -not $s.Amd -and $s.Gen -and $s.Gen -le 10) { return New-Decision 'استبعد' "معالج جيل $($s.Gen)" }
-    # Rules 2 and 6 (the Intel sticker) need eyes on the photo; see the note added in Get-AdResult.
+    # Rules 2 and 6: the sticker, as read from the photos.
+    $byStickerOnly = $s.Sticker -and -not $ultra -and -not $s.Amd -and -not $s.Gen
+    if ($byStickerOnly -and $s.Sticker -eq 'old') { return New-Decision 'استبعد' 'استيكر إنتل قديم' }
+    if ($s.Amd -and $s.RyzenRecent -eq $false) { return New-Decision 'استبعد' "رايزن قديم ($($s.RyzenModel))" }
     if ($s.CardKind -eq 'rtx' -and 4080, 4090, 5080, 5090 -contains $s.Card) { return New-Decision 'راجع' 'كارت من الفئة الغالية' }
+    if ($byStickerOnly -and $s.CardKind -ne 'other') { return New-Decision 'هاته' 'استيكر حديث' $null $(@('موديل المعالج') + @(if ($s.CardKind -eq 'unknown') { 'كارت الشاشة' })) }
+    # Ryzen: no prices of yours yet, so no offer is made.
+    if ($s.Amd -and $s.RyzenRecent -and $s.CardKind -ne 'other') { return New-Decision 'هاته' 'رايزن' $null $(if ($s.CardKind -eq 'unknown') { 'كارت الشاشة' }) }
     if ($modern -and $s.CardKind -eq 'rtx') {
         foreach ($row in $Rules.withCard) {
             if ((($row.cpu -contains $s.Family) -and ($row.gens -contains $s.Gen)) -or ($row.orCpu -and $row.orCpu -eq $s.Family)) {
@@ -216,6 +286,15 @@ function Get-Offer($s, $Range) {
     [pscustomobject]@{ Offer = [int]$offer; Max = $max; Notes = $notes }
 }
 
+# Your own price for the Intel of the same class, only as a hint for you beside a Ryzen. The lowest row is used.
+function Get-IntelHint($s, $Rules) {
+    if (-not $s.Amd -or -not $s.RyzenClass -or $s.CardKind -notmatch 'rtx|builtin') { return $null }
+    $family = "i$($s.RyzenClass)"; $range = $null
+    if ($s.CardKind -eq 'rtx') { foreach ($row in $Rules.withCard) { if (-not $range -and $row.cpu -contains $family) { $range = $row.cards."$($s.Card)" } } }
+    elseif ($Rules.noCard.$family) { $range = $(if ($s.State -eq 'جديد') { $Rules.noCard.$family.new } else { $Rules.noCard.$family.used }) }
+    if ($range) { "للمقارنة، سعرك لـ $family زيه: $(if ($range[0]) { "$($range[0]) - " })$($range[1])" }
+}
+
 function Get-SellerMessage($Name, $Offer, $Ask) {
     if ($Offer -and -not @($Ask).Count) { return "السلام عليكم، بخصوص إعلان $Name، هل هو متاح؟ أقدر آخذه بـ $Offer ريال بعد الفحص. إذا يناسبك نتفق على موعد الاستلام." }
     if (@($Ask).Count) { return "السلام عليكم، بخصوص إعلان $Name، هل هو متاح؟ ممكن تذكر لي $(@($Ask) -join ' و')؟ وشكرًا." }
@@ -229,14 +308,16 @@ function Get-AdResult($Ad, $Rules) {
     $offer = $(if ($d.Verdict -eq 'هاته') { Get-Offer $s $d.Range })
     $ask = @($d.Ask)
     if (-not $offer -and -not $s.Price) { $ask += 'السعر' }
-    $notes = @($d.Why) + @($s.MacNote) + @($offer.Notes)
+    $notes = @($d.Why) + @($s.MacNote) + @($offer.Notes) + @(Get-IntelHint $s $Rules)
+    if (@($s.FromPhoto).Count) { $notes += "$(@($s.FromPhoto) -join ' و') من الصورة بقراءة آلية، اتأكد بعينك" }
     if ($d.Verdict -eq 'راجع' -and -not $s.Mac -and -not $s.Amd -and -not $s.Gen -and $s.Family -notmatch 'Ultra') { $notes += 'بص على الاستيكر في الصورة: دايرة بيضاوية = استبعد، مربع أزرق = هاته' }
     if ($s.Broken) { $notes += 'الإعلان يذكر عطل' }
     $name = ("$($Ad.Title)" -replace '[\s]+', ' ').Trim(); if ($name.Length -gt 60) { $name = $name.Substring(0, 60).Trim() + '…' }
     $cpu = 'غير مذكور'
     if ($s.Mac) { if ($s.Chip) { $cpu = $s.Chip } }
     elseif ($s.Family) { $cpu = $s.Family + $(if ($s.Model) { $(if ($s.Family -match 'Ultra') { ' ' } else { '-' }) + $s.Model }) + $(if ($s.Gen) { " (جيل $($s.Gen))" } elseif ($s.Family -notmatch 'Ultra') { ' (الجيل غير مذكور)' }) }
-    elseif ($s.Amd) { $cpu = 'AMD' } elseif ($s.All -match '(?<![a-z])core\s?([3579])(?![0-9])(?:\s(\d{3}[a-z]{1,2}))?') { $cpu = ("Core $($Matches[1]) $($Matches[2])").Trim().ToUpper() } elseif ($s.Gen) { $cpu = "غير مذكور (جيل $($s.Gen))" }
+    elseif ($s.Amd) { $cpu = $(if ($s.RyzenClass -or $s.RyzenModel) { "Ryzen $($s.RyzenClass) $($s.RyzenModel)" -replace '\s+', ' ' } else { 'AMD' }) } elseif ($s.All -match '(?<![a-z])core\s?([3579])(?![0-9])(?:\s(\d{3}[a-z]{1,2}))?') { $cpu = ("Core $($Matches[1]) $($Matches[2])").Trim().ToUpper() } elseif ($s.Gen) { $cpu = "غير مذكور (جيل $($s.Gen))" }
+    if ($s.Sticker -eq 'new' -and -not $s.Gen) { $cpu = "$(if ($s.Family) { $s.Family } elseif ($cpu -match '^Core') { $cpu } else { 'إنتل' }) (استيكر حديث، جيل 11 أو أحدث)" }
     $card = switch ($s.CardKind) { 'rtx' { "RTX $($s.Card)" } 'other' { "$($s.Card)" } 'builtin' { 'مدمج' } default { 'غير مذكور' } }
     [pscustomobject]@{
         Id = $Ad.Id; Verdict = $d.Verdict; Why = $d.Why; Name = $name; State = $s.State; Cpu = $cpu; Card = $card; Ram = $s.Ram; Disk = $s.Disk

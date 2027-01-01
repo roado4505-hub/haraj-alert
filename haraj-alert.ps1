@@ -160,7 +160,7 @@ function Unprotect-Text($Saved) {
     [Text.Encoding]::UTF8.GetString($aes.CreateDecryptor().TransformFinalBlock($all, 16, $all.Length - 16))
 }
 
-$rulesVersion = 2   # raise it after changing the rules, to check the last day's ads again
+$rulesVersion = 3   # raise it after changing the rules, to check the last day's ads again
 $firstRun = -not (Test-Path $StatePath)
 $seen = New-Object 'System.Collections.Generic.List[string]'
 $book = @{}; $next = 1; $offset = 0L
@@ -253,6 +253,17 @@ if ($Listen -gt 0) {
     return
 }
 
+# ---------- photos ----------
+# Reads the photos of one ad. Works only on Windows; any problem just leaves the ad to its text.
+function Get-AdPhotos($Id) {
+    $page = (Invoke-WebRequest "https://haraj.com.sa/$Id/" -UserAgent 'Mozilla/5.0' -UseBasicParsing -TimeoutSec 20).Content
+    $urls = @([regex]::Matches($page, 'https://mimg[a-z0-9\-]*\.haraj\.com\.sa/userfiles\d*/[A-Za-z0-9_\-./]+?\.(?:jpe?g|png|webp)(?![A-Za-z0-9.\-])') | ForEach-Object { $_.Value } | Select-Object -Unique -First 6)
+    if (-not $urls.Count) { return }
+    $json = powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'read-photos.ps1') -Urls ($urls -join ' ') -Seconds 25
+    if ($LASTEXITCODE -ne 0) { throw 'The photo reader stopped.' }
+    foreach ($entry in (("$json") | ConvertFrom-Json)) { $entry }
+}
+
 # ---------- new ads ----------
 $ads = @()
 $problems = @()
@@ -270,11 +281,20 @@ if (-not $ads.Count) { throw 'No ads could be read from Haraj.' }
 
 $new = @($ads | Where-Object { -not $seen.Contains($_.Id) })
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$sent = 0; $wanted = @(); $left = @()
+$sent = 0; $wanted = @(); $left = @(); $looked = 0; $helped = 0
 foreach ($ad in $new) {
     $inCity = -not $cities.Count -or $cities -contains (Get-PlainText $ad.City)
     $old = $ad.Posted -and $now - $ad.Posted -gt 86400 * $config.maxAgeDays   # an old ad that was only renewed is not a new laptop
     if ($firstRun -or -not $inCity -or $old) { $seen.Add($ad.Id); continue }
+    $specs = Get-LaptopSpecs $ad
+    if (Test-NeedsPhotos $specs) {
+        if ($looked -ge 4) { continue }   # photos take time: the rest wait for the next check
+        $looked++
+        try {
+            $ad | Add-Member Photos @(Get-AdPhotos $ad.Id) -Force
+            if (@((Get-LaptopSpecs $ad).FromPhoto).Count) { $helped++ }
+        } catch { Write-Warning "photos not read: $($_.Exception.Message)" }
+    }
     $r = Get-AdResult $ad $rules
     # Only laptops inside the specs are sent. One whose processor is not stated may carry the old Intel sticker,
     # which cannot be seen from the text, so it is left out too.
@@ -297,4 +317,4 @@ try {
 } finally {
     if ($new.Count) { Save-State -Urgent:($sent -gt 0 -or $firstRun) }   # only when something changed, so GitHub gets no empty commits
 }
-Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), first run: $firstRun"
+Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), photos read: $looked, useful: $helped, first run: $firstRun"
