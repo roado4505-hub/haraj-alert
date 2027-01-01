@@ -1,7 +1,8 @@
 name: haraj-alert
 
-# GitHub starts scheduled runs late (often 30-70 minutes apart), so each run
-# stays up for about 50 minutes and checks every 5. Only one runs at a time.
+# GitHub starts scheduled runs late (sometimes by over an hour). So each run stays up for
+# 5 hours and checks every 5 minutes; by the time it ends, a later scheduled run is already
+# waiting in the queue and takes over. Only one runs at a time (GitHub's limit is 6 hours).
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 345
     steps:
       - uses: actions/checkout@v5
         with:
@@ -27,21 +28,26 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LAPTOP_RULES: ${{ secrets.LAPTOP_RULES }}   # your prices; the repository is public
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Remember which ads were sent and which messages were approved.
+          save() {
+            [ -f seen.json ] || return 0
+            git add seen.json
+            git diff --cached --quiet || git commit -q -m "Update seen ads"
+            git pull -q --rebase && git push -q || echo "could not save now, will retry"
+          }
           worked=0
-          for i in 1 2 3 4 5 6 7 8 9 10 11; do
+          i=0
+          while [ $SECONDS -lt 18000 ]; do
+            i=$((i+1))
             echo "check $i at $(date -u +%H:%M) UTC"
             if pwsh -NoProfile -File ./haraj-alert.ps1; then worked=1; fi
-            # Remember which ads were sent, so none is sent twice.
-            if [ -f seen.json ]; then
-              git add seen.json
-              if ! git diff --cached --quiet; then
-                git commit -q -m "Update seen ads"
-              fi
-              git pull -q --rebase && git push -q || echo "could not save now, will retry"
-            fi
-            if [ "$i" -lt 11 ]; then sleep 300; fi
+            save
+            # Until the next check, answer "موافق 3" and the like within seconds.
+            pwsh -NoProfile -File ./haraj-alert.ps1 -Listen 280 || sleep 280
+            save
           done
           [ "$worked" = 1 ]   # red only when every check failed
