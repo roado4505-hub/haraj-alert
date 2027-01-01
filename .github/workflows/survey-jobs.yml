@@ -1,6 +1,7 @@
 name: survey-jobs
 
-# New land-surveying jobs -> Telegram. Job sites change slowly, so twice an hour is enough.
+# New land-surveying jobs -> Telegram. Each run works for 5 hours and checks every 15 minutes;
+# the next scheduled run waits in the queue and takes over, so the bot is always working.
 on:
   schedule:
     - cron: "17,47 * * * *"
@@ -15,18 +16,18 @@ permissions:
   contents: write
 
 concurrency:
-  group: survey-jobs
+  group: survey-jobs${{ inputs.test && '-test' || '' }}
   cancel-in-progress: false
 
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v5
         with:
           ref: main
-      - name: Check job sites and send alerts
+      - name: Check job sites every 15 minutes and send alerts
         shell: pwsh
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.SURVEY_BOT_TOKEN }}   # its own bot; the other one is for laptops
@@ -35,19 +36,26 @@ jobs:
         run: |
           if (-not $env:TELEGRAM_BOT_TOKEN) { 'Waiting for the SURVEY_BOT_TOKEN secret.'; exit 0 }
           if ($env:SEND_TEST -eq 'true') { ./survey-jobs/survey-jobs.ps1 -Test; exit 0 }
-          ./survey-jobs/survey-jobs.ps1
-      - name: Remember which jobs were sent
-        if: always()
-        shell: bash
-        run: |
-          [ -f survey-jobs/seen.json ] || exit 0
-          git add survey-jobs/seen.json
-          git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -m "Update seen jobs"
-          for i in 1 2 3 4 5; do
-            git pull -q --rebase && git push -q && exit 0
-            sleep 3
-          done
-          exit 1
+          $end = [DateTime]::UtcNow.AddHours(5)
+          for ($n = 1; ; $n++) {
+            "check $n at $([DateTime]::UtcNow.ToString('HH:mm:ss')) UTC"
+            # One failed check must not stop the bot; the next one tries again.
+            try { ./survey-jobs/survey-jobs.ps1 } catch { Write-Warning "check failed: $($_.Exception.Message)" }
+            # Remember which jobs were sent. The pull also brings in changes to the bot.
+            git add survey-jobs/seen.json
+            git diff --cached --quiet
+            if ($LASTEXITCODE) { git commit -q -m "Update seen jobs" }
+            $saved = $false
+            foreach ($try in 1..5) {
+              git pull -q --rebase
+              if ($LASTEXITCODE -eq 0) { git push -q; if ($LASTEXITCODE -eq 0) { $saved = $true; break } }
+              else { git rebase --abort }
+              Start-Sleep 3
+            }
+            if (-not $saved) { Write-Warning 'could not save now, will retry after the next check' }
+            if ([DateTime]::UtcNow.AddMinutes(15) -ge $end) { break }
+            Start-Sleep 900
+          }
+          exit 0
