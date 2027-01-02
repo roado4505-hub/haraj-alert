@@ -394,6 +394,7 @@ foreach ($ad in $new) {
     $old = $ad.Posted -and $now - $ad.Posted -gt 86400 * $config.maxAgeDays   # an old ad that was only renewed is not a new laptop
     if ($firstRun -or -not $inCity -or $old) { $seen.Add($ad.Id); continue }
     $specs = Get-LaptopSpecs $ad
+    if ($config.skipMac -and $specs.Mac) { $seen.Add($ad.Id); continue }   # no Macs at all
     if (Test-NeedsPhotos $specs) {
         if ($looked -ge 4) { continue }   # photos take time: the rest wait for the next check
         $looked++
