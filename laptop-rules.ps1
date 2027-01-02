@@ -146,7 +146,7 @@ function Get-LaptopSpecs($Ad) {
     $cpus = @(Find-Cpus $t)
     $s.Mac = $t -match $script:MacWords -and -not ($title -match $script:LaptopWords -and $title -notmatch $script:MacWords)
     $part = '^\W*(?:للبيع\s+)?(?:شاحن|شواحن|شاش[هة]|شاشات|بطاري|كيبورد|لوحه مفاتيح|حقيب|شنط|هارد|رام(?:ات)?(?![\u0621-\u064A])|كيبل|كابل|سلك|وصله|قطع|حامل|ستاند|قاعده|مبرد|ماوس|مذربورد|ماذربورد|motherboard|charger|battery|monitor|كرت شاش|كارت شاش)'
-    if ($title -match '^\W*(?:مطلوب|ابحث|نبحث|ابغ[اي]|ابي|نشتري|اشتري|شراء|wanted)') { $s.Skip = 'مطلوب شراء' }
+    if ($title -match '^\W*(?:مطلوب|احتاج|محتاج|ابحث|نبحث|ابغ[اي]|ابي|نشتري|اشتري|شراء|wanted)') { $s.Skip = 'مطلوب شراء' }
     elseif ($t -match '(?<![\u0621-\u064A])(?:تم البيع|تم بيع|مباع|انباع)(?![\u0621-\u064A])') { $s.Skip = 'تم البيع' }
     elseif ($title -match $part -or ($title -replace '(?:ما|لم|بدون|من غير|مو|غير)\s?(?:\S+\s+){0,2}صيانه', ' ') -match 'صيانه|اصلاح|تصليح|تاجير|للايجار|فرمته|تنزيل برامج') { $s.Skip = 'قطعة أو خدمة، مش لابتوب' }
     elseif ($t -match 'i ?mac|ايماك|اي ماك|mac ?mini|ماك ميني|mac ?studio' -and $t -notmatch 'mac ?book|ماك ?بوك') { $s.Skip = 'مش لابتوب' }
@@ -335,12 +335,25 @@ function Get-AdResult($Ad, $Rules) {
     }
 }
 
+# A laptop that may fit, but whose ad does not say enough to know. It is sent with a warning, unless the ad gives away
+# that it is outside the specs (weak or old processor, broken, Apple, or not a laptop after all).
+$script:Outside = 'amd\s*(?:a[469]|e[12])-|(?:legion|ليجن) ?(?:go|قو|جو)(?![a-z\u0621-\u064A])|(?<![a-z])xg\d\d|celeron|سيلي?رون|pentium|بنتيوم|athlon|اثلون|(?<![a-z])atom(?![a-z])|(?<![a-z])sq[123](?![0-9])|core\s?m\d?(?![a-z0-9])|(?<![a-z0-9])(?:i|اي|اى)\s?-?\s?3(?![0-9])|core\s?2|كور\s?2|dual core|toshiba|توشيبا|apple|(?<![\u0621-\u064A])(?:ابل|ايباد)(?![\u0621-\u064A])|ipad|mac ?book|ماك ?بوك|(?:اصدار|موديل|جهاز|لابتوب) قديم|(?<![a-z])[tlx]\s?[1-4][0-9]0s?(?![0-9a-z])|(?<!(?:office|اوفيس|autocad|اوتوكاد)\s?)(?<![0-9])20(?:0\d|1\d)(?![0-9])|جيل\s+(?:ال)?(?:اول|ثاني|تاني|ثالث|تالت|رابع)(?!\s*عشر)'
+$script:NotLaptop = '^\W*(?:طاول|مات |عروض|تصفيه)|رامات|ddr\s?[345]|(?:سامسونج|samsung|galaxy|جالكسي)\s*(?:galaxy|جالكسي)?\s*(?:s|a|z|اي|اس)\s?\d|rog ally|(?:الاي|ally)(?![\u0621-\u064Aa-z])|legion go|ليجن قو|steam ?deck|ستيم ?ديك|(?<![\u0621-\u064A])(?:جوال|تابلت|ايفون)|tablet|monitor|شاش[هة] (?:العاب|قيمنق|كمبيوتر)|(?:كرت|كارت) شاش[هة]\s*$|بي سي|(?<![a-z])pc(?![a-z])'
+function Test-Incomplete($s, $r) {
+    if ($s.Skip -or $s.Mac -or $s.Many -or $s.Broken -or $s.CardKind -eq 'other' -or $s.Sticker -eq 'old' -or $s.Family -eq 'i3') { return $false }
+    if (-not ($r.Verdict -eq 'هاته' -or ($r.Verdict -eq 'راجع' -and $r.Why -match 'معلومات ناقصة|معالج AMD'))) { return $false }
+    if ($s.All -match $script:Outside) { return $false }
+    $start = $s.All.Substring(0, [Math]::Min($s.Title.Length + 60, $s.All.Length))
+    $s.All -match $script:LaptopWords -and $s.Title -notmatch $script:NotLaptop -and ($s.Title -match $script:LaptopWords -or $start -notmatch $script:NotLaptop)
+}
+
 function Format-Money($n) { ([double]$n).ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' ريال' }
 
 # Section 10, with your two prices moved to the top so they are seen first.
 function Format-Result($r, $Number, $Age) {
     $none = 'غير مذكور'
     @(
+        if ($r.Warning) { $r.Warning; '' }
         "💰 أعرض عليه: $(if ($r.Offer) { Format-Money $r.Offer } else { 'محتاج سعر مني' })"
         "🔝 أقصى سعر: $(if ($r.Max) { Format-Money $r.Max } else { 'محتاج سعر مني' })"
         ''

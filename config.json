@@ -1,8 +1,10 @@
 {
   "everyCheck": ["لابتوب", "لاب توب"],
-  "cityWords": ["لابتوب", "core", "لاب توب", "dell", "جيل", "hp", "lenovo", "asus", "thinkpad", "acer",
+  "wordsEachCheck": 6,
+  "words": ["لابتوب", "core", "لاب توب", "dell", "جيل", "hp", "lenovo", "asus", "thinkpad", "acer",
                 "i7", "msi", "قيمنق", "laptop", "victus", "i5", "rtx", "كمبيوتر", "legion", "هواوي"],
   "skipMac": true,
+  "sendIncomplete": true,
   "cities": ["مكة", "جدة", "الطائف", "الرياض"],
   "maxAgeDays": 1
 }

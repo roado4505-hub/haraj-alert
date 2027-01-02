@@ -216,6 +216,7 @@ function Get-AskButtons($Number, $Item) {
 function Get-ViewerCard($r, $Age) {
     $none = 'غير مذكور'
     @(
+        if ($r.Warning) { $r.Warning }
         "💻 $($r.Name)"
         ''
         "الحالة: $($r.State)"
@@ -375,12 +376,18 @@ function Get-AdPhotos($Id) {
 # ---------- new ads ----------
 $ads = @()
 $problems = @()
-# A search page holds only about 20 ads. Searching the whole country misses ads in your cities, so each check reads
-# the newest ads of the country and then one word in each city. CHECK_NUMBER picks the word; every word comes round
-# in as many minutes as there are words, and Haraj is not flooded.
+# A search page holds only about 20 ads, and many sellers never write "laptop". So each check reads the main words,
+# then the next few words in the whole country (all of them come round in about 3 minutes), then one word in each of
+# your cities, which catches what the busy country pages push out. CHECK_NUMBER picks the words.
 $searches = @($config.everyCheck | ForEach-Object { @{ term = $_; city = '' } })
-$words = @($config.cityWords)
-if ($words.Count) { foreach ($city in $cities) { $searches += @{ term = $words[[int]$env:CHECK_NUMBER % $words.Count]; city = $city } } }
+$words = @($config.words)
+if ($words.Count) {
+    $turn = [int]$env:CHECK_NUMBER
+    $others = @($words | Where-Object { @($config.everyCheck) -notcontains $_ })
+    $each = [int]$config.wordsEachCheck
+    for ($k = 0; $k -lt [Math]::Min($each, $others.Count); $k++) { $searches += @{ term = $others[($turn * $each + $k) % $others.Count]; city = '' } }
+    foreach ($city in $cities) { $searches += @{ term = $words[$turn % $words.Count]; city = $city } }
+}
 foreach ($one in $searches) {
     try { $ads += @(Get-HarajAds $one.term $one.city) } catch { $problems += "$($one.term) $($one.city): $($_.Exception.Message)" }
 }
@@ -392,8 +399,8 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 # An old ad that was only renewed is not a new laptop. Old ads are not remembered, so they cannot push newer ones
 # out of the memory; and an ad that already has a number is never sent again.
 $numbered = @($book.Values | ForEach-Object { "$($_.id)" })
-$new = @($ads | Where-Object { -not ($_.Posted -and $now - $_.Posted -gt 86400 * $config.maxAgeDays) -and -not $seen.Contains($_.Id) -and $numbered -notcontains $_.Id })
-$sent = 0; $wanted = @(); $left = @(); $looked = 0; $helped = 0; $texts = 0
+$new = @($ads | Where-Object { -not ($_.Posted -and $now - $_.Posted -gt 86400 * $config.maxAgeDays) -and -not $seen.Contains($_.Id) -and $numbered -notcontains $_.Id } | Sort-Object Posted -Descending)   # the newest first
+$sent = 0; $wanted = @(); $unsure = @(); $left = @(); $looked = 0; $helped = 0; $texts = 0
 foreach ($ad in $new) {
     $inCity = -not $cities.Count -or $cities -contains (Get-PlainText $ad.City)
     if ($firstRun -or -not $inCity) { $seen.Add($ad.Id); continue }
@@ -409,14 +416,19 @@ foreach ($ad in $new) {
         } catch { Write-Warning "photos not read: $($_.Exception.Message)" }
     }
     $r = Get-AdResult $ad $rules
-    # Only laptops inside the specs are sent. One whose processor is not stated may carry the old Intel sticker,
-    # which cannot be seen from the text, so it is left out too.
+    # Laptops inside the specs are sent. One whose ad does not say enough is sent too, after them and with a warning.
     $inside = $r.Verdict -eq 'هاته' -and $r.Cpu -notmatch 'غير مذكور'
-    if ($inside) { $wanted += $r } else { $left += $r; $seen.Add($ad.Id) }
+    if ($inside) { $wanted += $r }
+    elseif ($config.sendIncomplete -and (Test-Incomplete (Get-LaptopSpecs $ad) $r)) {
+        $missing = @($r.Ask | Where-Object { $_ -ne 'السعر' })
+        $r.Verdict = 'راجع'
+        $r | Add-Member Warning "⚠️ المواصفات ناقصة$(if ($missing.Count) { ": $($missing -join ' و')" })"
+        $unsure += $r
+    } else { $left += $r; $seen.Add($ad.Id) }
 }
 try {
     if ($firstRun) { Send-Alert "✅ فلتر اللابتوبات اشتغل. هبعتلك الإعلانات الجديدة بس.`n📍 $(@($config.cities) -join '، ')" }
-    foreach ($r in $wanted) {
+    foreach ($r in @($wanted) + @($unsure)) {
         $item = @{ id = $r.Id; name = $r.Name; message = $r.Message; status = 'pending'; approved = $null }
         $item.card = Get-ViewerCard $r   # without the age, which changes
         Send-Alert (Format-Result $r $next $(if ($r.Posted) { Get-Age $r.Posted })) (Get-AskButtons $next $item)
@@ -425,11 +437,11 @@ try {
         $seen.Add($r.Id)   # only after a successful send, so a failure is retried
         $null = Send-ToViewers (Get-ViewerCard $r $(if ($r.Posted) { Get-Age $r.Posted })) @(@{ text = 'افتح الإعلان'; url = $r.Url })
     }
-    if ($sent -and $left.Count) {
+    if ($wanted.Count -and $left.Count) {
         $top = @($left | Group-Object Why | Sort-Object Count -Descending)[0].Name
         Send-Alert "استبعدت كمان $($left.Count) إعلان. أهم سبب: $top."
     }
 } finally {
     if ($new.Count) { Save-State -Urgent:($sent -gt 0 -or $firstRun) }   # only when something changed, so GitHub gets no empty commits
 }
-Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, excluded: $($left.Count), photos of ads read: $looked, texts found: $texts, useful: $helped, first run: $firstRun"
+Write-Output "ads read: $($ads.Count), new: $($new.Count), sent: $sent, incomplete: $($unsure.Count), excluded: $($left.Count), photos of ads read: $looked, texts found: $texts, useful: $helped, first run: $firstRun"
