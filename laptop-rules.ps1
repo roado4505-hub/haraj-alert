@@ -148,8 +148,9 @@ function Get-LaptopSpecs($Ad) {
     $part = '^\W*(?:للبيع\s+)?(?:شاحن|شواحن|شاش[هة]|شاشات|بطاري|كيبورد|لوحه مفاتيح|حقيب|شنط|هارد|رام(?:ات)?(?![\u0621-\u064A])|كيبل|كابل|سلك|وصله|قطع|حامل|ستاند|قاعده|مبرد|ماوس|مذربورد|ماذربورد|motherboard|charger|battery|monitor|كرت شاش|كارت شاش)'
     if ($title -match '^\W*(?:مطلوب|ابحث|نبحث|ابغ[اي]|ابي|نشتري|اشتري|شراء|wanted)') { $s.Skip = 'مطلوب شراء' }
     elseif ($t -match '(?<![\u0621-\u064A])(?:تم البيع|تم بيع|مباع|انباع)(?![\u0621-\u064A])') { $s.Skip = 'تم البيع' }
-    elseif ($title -match $part -or $title -match 'صيانه|اصلاح|تصليح|تاجير|للايجار|فرمته|تنزيل برامج') { $s.Skip = 'قطعة أو خدمة، مش لابتوب' }
+    elseif ($title -match $part -or ($title -replace '(?:ما|لم|بدون|من غير|مو|غير)\s?(?:\S+\s+){0,2}صيانه', ' ') -match 'صيانه|اصلاح|تصليح|تاجير|للايجار|فرمته|تنزيل برامج') { $s.Skip = 'قطعة أو خدمة، مش لابتوب' }
     elseif ($t -match 'i ?mac|ايماك|اي ماك|mac ?mini|ماك ميني|mac ?studio' -and $t -notmatch 'mac ?book|ماك ?بوك') { $s.Skip = 'مش لابتوب' }
+    elseif ($title -match 'idea ?cent(?:re|er)|all[ -]?in[ -]?one|الكل في واحد' -or ($title -notmatch $script:LaptopWords -and $t -match 'idea ?cent(?:re|er)|all[ -]?in[ -]?one|الكل في واحد')) { $s.Skip = 'مش لابتوب' }
     elseif (-not $s.Mac -and $title -notmatch $script:LaptopWords -and ($t -match '(?<![a-z])pc(?![a-z])|بي ?سي|كيس|تجميع|مكتبي|desktop|مبرد مائي|باور ?سبلاي' -or $t -notmatch $script:LaptopWords)) {
         if (-not ($cpus | Where-Object { $_.Model -match '[HUPXV]$|G\d$' }) -or $t -match 'تجميع|مكتبي|desktop') { $s.Skip = 'مش لابتوب' }
     }
@@ -203,6 +204,8 @@ function Get-LaptopSpecs($Ad) {
     elseif ($r -match '(?:واحد|1)?\s*(?:تيرا|(?<![a-z])tera)(?![a-z])') { $s.Disk = '1TB' }
     # --- Ryzen, then whatever only the photos show (what is written in the ad always wins) ---
     if ($s.Amd) { $z = Find-Ryzen $t $s.Card $s.Price; $s.RyzenClass = $z.Class; $s.RyzenModel = $z.Model; $s.RyzenRecent = $z.Recent }
+    # Intel gives the Evo name only to generation 11 and later (Samsung also sells an "EVO" disk).
+    if (-not $s.Mac -and -not $s.Amd -and -not $s.Gen -and $s.Family -match '^i[579]$' -and $t -match '(?<![a-z])(?<!(?:samsung|سامسونج|\d{3})\s?)evo(?![a-z])(?!\s?(?:plus|ssd))') { $s.Sticker = 'new' }
     if ($Ad.Photos) {
         $f = Read-Photos $Ad.Photos
         if ($s.Mac) { if (-not $s.Chip -and $f.Chip) { $s.Chip = $f.Chip; $s.FromPhoto += 'المعالج' } }

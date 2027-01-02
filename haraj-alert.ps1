@@ -89,8 +89,9 @@ function Get-PlainText($s) {
     (("$s" -replace '[أإآ]', 'ا') -replace 'ة', 'ه' -replace '[ىئ]', 'ي' -replace '\s+', ' ').Trim().ToLowerInvariant()
 }
 
-function Get-HarajAds($Term) {
+function Get-HarajAds($Term, $City) {
     $url = 'https://haraj.com.sa/search/' + [Uri]::EscapeDataString($Term) + '/'
+    if ($City) { $url += 'city/' + [Uri]::EscapeDataString($City) + '/' }   # Haraj's own spelling, as Get-PlainText gives it
     $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 40 -UserAgent 'Mozilla/5.0 (compatible; laptop-alert/1.0)'
     $html = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
     $m = [regex]::Match($html, '(?s)<script[^>]*id="json-ld-search-results"[^>]*>(.*?)</script>')
@@ -188,7 +189,7 @@ if (-not $firstRun) {
 function Save-State([switch]$Urgent) {
     if ($DryRun) { return }
     foreach ($old in @($book.Keys | Sort-Object { [int]$_ } -Descending | Select-Object -Skip 300)) { $book.Remove($old) }
-    $state = [ordered]@{ seen = @($seen | Select-Object -Last 3000); next = $next; offset = $offset; rules = $rulesVersion }
+    $state = [ordered]@{ seen = @($seen | Select-Object -Last 5000); next = $next; offset = $offset; rules = $rulesVersion }
     if ($book.Count) { $state.book = Protect-Text ($book | ConvertTo-Json -Compress -Depth 4) }
     if ($people.Count) { $state.people = Protect-Text ($people | ConvertTo-Json -Compress -Depth 4) }
     [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
@@ -374,25 +375,28 @@ function Get-AdPhotos($Id) {
 # ---------- new ads ----------
 $ads = @()
 $problems = @()
-# CHECK_NUMBER counts the checks in one run. The first reads everything; after that the main searches
-# are read every time and the others take turns, so Haraj is not flooded.
-$terms = @($config.everyCheck) + @($config.takeTurns)
-$number = [int]$env:CHECK_NUMBER
-if ($number -gt 1) { $terms = @($config.everyCheck) + @(@($config.takeTurns)[$number % @($config.takeTurns).Count]) }
-foreach ($term in $terms) {
-    try { $ads += @(Get-HarajAds $term) } catch { $problems += "$($term): $($_.Exception.Message)" }
+# A search page holds only about 20 ads. Searching the whole country misses ads in your cities, so each check reads
+# the newest ads of the country and then one word in each city. CHECK_NUMBER picks the word; every word comes round
+# in as many minutes as there are words, and Haraj is not flooded.
+$searches = @($config.everyCheck | ForEach-Object { @{ term = $_; city = '' } })
+$words = @($config.cityWords)
+if ($words.Count) { foreach ($city in $cities) { $searches += @{ term = $words[[int]$env:CHECK_NUMBER % $words.Count]; city = $city } } }
+foreach ($one in $searches) {
+    try { $ads += @(Get-HarajAds $one.term $one.city) } catch { $problems += "$($one.term) $($one.city): $($_.Exception.Message)" }
 }
 $problems | ForEach-Object { Write-Warning $_ }
 $ads = @($ads | Sort-Object Id -Unique)
 if (-not $ads.Count) { throw 'No ads could be read from Haraj.' }
 
-$new = @($ads | Where-Object { -not $seen.Contains($_.Id) })
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+# An old ad that was only renewed is not a new laptop. Old ads are not remembered, so they cannot push newer ones
+# out of the memory; and an ad that already has a number is never sent again.
+$numbered = @($book.Values | ForEach-Object { "$($_.id)" })
+$new = @($ads | Where-Object { -not ($_.Posted -and $now - $_.Posted -gt 86400 * $config.maxAgeDays) -and -not $seen.Contains($_.Id) -and $numbered -notcontains $_.Id })
 $sent = 0; $wanted = @(); $left = @(); $looked = 0; $helped = 0; $texts = 0
 foreach ($ad in $new) {
     $inCity = -not $cities.Count -or $cities -contains (Get-PlainText $ad.City)
-    $old = $ad.Posted -and $now - $ad.Posted -gt 86400 * $config.maxAgeDays   # an old ad that was only renewed is not a new laptop
-    if ($firstRun -or -not $inCity -or $old) { $seen.Add($ad.Id); continue }
+    if ($firstRun -or -not $inCity) { $seen.Add($ad.Id); continue }
     $specs = Get-LaptopSpecs $ad
     if ($config.skipMac -and $specs.Mac) { $seen.Add($ad.Id); continue }   # no Macs at all
     if (Test-NeedsPhotos $specs) {
