@@ -1,6 +1,7 @@
 {
-  "everyCheck": ["لابتوب", "ماك بوك"],
-  "takeTurns": ["لابتوب rtx", "لابتوب قيمنق", "laptop rtx", "macbook"],
+  "everyCheck": ["لابتوب"],
+  "takeTurns": ["لابتوب rtx", "لابتوب قيمنق", "laptop rtx"],
+  "skipMac": true,
   "cities": ["مكة", "جدة", "الطائف", "الرياض"],
   "maxAgeDays": 1
 }
